@@ -131,6 +131,9 @@ jobs:
           $existing = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName 2>$null
           if ($LASTEXITCODE -eq 0) { throw 'Version already exists. Start a new workflow run instead of rerunning this release.' }
           @'
+          - Inicialização com o Windows corrigida na versão portátil: o botão grava o atalho, verifica o estado real e exibe falhas sem fingir sucesso.
+          - A última capa e o título permanecem na ilha durante perda da sessão de mídia; o painel sinaliza a ausência de atualização e retoma os dados ao vivo automaticamente.
+          - A integração de perguntas continua dependendo do canal local disponível no agente; perguntas comuns do chat não são espelhadas automaticamente.
           - Novo executável DZ-Island.exe e instalador em português. Configurações e atualizações de versões existentes continuam compatíveis.
           - Motor de bateria: leitura alternativa do Windows e HID quando o protocolo específico não fornece porcentagem, com diagnóstico da origem e dos IDs.
           - Receptores identificados sem leitura permanecem visíveis com bateria indisponível, sem porcentagens inventadas.
