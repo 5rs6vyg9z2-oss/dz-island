@@ -1,3 +1,4 @@
+import { retainMedia, type MediaInfo } from "./music/mediaContinuity";
 import { motion, AnimatePresence, useAnimation } from "framer-motion";
 import { useEffect, useState, useCallback, useRef, useMemo, memo } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -287,17 +288,7 @@ interface WifiStatus {
   connected: boolean;
 }
 
-interface MediaInfo {
-  title: string;
-  artist: string;
-  is_playing: boolean;
-  has_media: boolean;
-  artwork?: string[];
-  position_ms?: number;
-  duration_ms?: number;
-  seek_enabled?: boolean;
-  position_updated_at?: number;
-}
+
 
 const MARQUEE_SPEED = 30; // px/s — constant for all titles
 const MARQUEE_MIN_DURATION = 5; // floor so short titles don't flicker
@@ -1330,17 +1321,7 @@ function App() {
     lastPlayingRef.current = isPlaying;
   }, [mediaInfo.has_media, isPlaying, mediaInfo.title, settingsMusicModeEnabled, settingsMusicCompactNotch, isHovered, dzIslandMode, notchMode, triggerEventPeek]);
 
-  // Auto-switch back from music if music stops for 5 seconds
-  // Skip if user manually scrolled to music mode
-  useEffect(() => {
-    let timer: any;
-    if (!isPlaying && dzIslandMode === 'music' && !manualMusicRef.current) {
-      timer = setTimeout(() => {
-        setDzIslandMode('status');
-      }, 5000);
-    }
-    return () => clearTimeout(timer);
-  }, [isPlaying, dzIslandMode]);
+  // A paused or temporarily unavailable session keeps its last known media visible.
 
   useEffect(() => {
     if (!productivityEnabled && dzIslandMode === 'calendar') {
@@ -1361,7 +1342,7 @@ function App() {
   }, [settingsMusicCompactNotch, dzIslandMode, isHovered]);
 
   useEffect(() => {
-    if (settingsMusicModeEnabled && settingsMusicCompactNotch && mediaInfo.has_media && isPlaying && dzIslandMode === 'status' && !isHovered) {
+    if (settingsMusicModeEnabled && settingsMusicCompactNotch && mediaInfo.has_media && dzIslandMode === 'status' && !isHovered) {
       setDzIslandMode('music');
     }
   }, [settingsMusicModeEnabled, settingsMusicCompactNotch, mediaInfo.has_media, isPlaying, dzIslandMode, isHovered]);
@@ -1638,81 +1619,63 @@ function App() {
     };
   }, []);
 
-  // Native Windows Media Controls - Listen for updates from background worker
+  const currentMedia = useRef(mediaInfo);
+  currentMedia.current = mediaInfo;
+
   useEffect(() => {
-    const applyMedia = (info: MediaInfo | null | undefined) => {
-      if (!info) return;
-
-      setMediaInfo(prev => {
-        // Find if artwork changed by checking the first element
-        const prevArt = prev.artwork?.[0];
-        const nextArt = info.artwork?.[0];
-        const artChanged = prevArt !== nextArt;
-
-        if (prev.title === info.title &&
-          prev.artist === info.artist &&
-          prev.is_playing === info.is_playing &&
-          prev.has_media === info.has_media &&
-          !artChanged &&
-          prev.position_ms === info.position_ms &&
-          prev.duration_ms === info.duration_ms) {
-          return prev;
-        }
-
-        // Update playing state separately for the hook triggers
-        setIsPlaying(info.is_playing);
-
-        if (info.artwork && info.artwork.length > 0) {
-          const newArt = info.artwork[0];
-          setAlbumArtUrl(prev => {
-            if (prev !== newArt) {
-              setAlbumArtKey(k => k + 1);
-              return newArt;
-            }
-            return prev;
-          });
-        } else if (prev.title !== info.title || prev.artist !== info.artist) {
-          setAlbumArtUrl(null);
-        }
-
-        return info.artwork && info.artwork.length > 0 ? info : { ...info, artwork: prev.artwork };
+    let disposed = false;
+    const applyMedia = (incoming: MediaInfo | null | undefined) => {
+      if (disposed || !incoming) return;
+      const next = retainMedia(currentMedia.current, incoming);
+      currentMedia.current = next;
+      setMediaInfo(next);
+      setIsPlaying(next.is_playing);
+      const artwork = next.artwork?.[0] ?? null;
+      setAlbumArtUrl(previous => {
+        if (previous !== artwork) setAlbumArtKey(key => key + 1);
+        return artwork;
       });
     };
-    const unlisten = listen<MediaInfo>("media-update", (event) => applyMedia(event.payload));
-    invoke<MediaInfo | null>("get_media_info").then(applyMedia).catch(() => { });
-
+    const unlisten = listen<MediaInfo>("media-update", event => applyMedia(event.payload));
+    // Subscribe before reading the initial snapshot to avoid missing a transition at startup.
+    void unlisten.then(() => invoke<MediaInfo | null>("get_media_info"))
+      .then(applyMedia).catch(() => {});
     return () => {
-      unlisten.then(fn => fn());
+      disposed = true;
+      void unlisten.then(stop => stop());
     };
   }, []);
 
   // Media controls via Tauri commands
   /* Unused saveAndBroadcast removed to fix TS build error */
   const togglePlayPause = useCallback(async () => {
+    if (mediaInfo.retained) return;
     try {
       await invoke("media_play_pause");
       setIsPlaying(!isPlaying);
     } catch (e) {
       console.error("Failed to toggle play/pause:", e);
     }
-  }, [isPlaying]);
+  }, [isPlaying, mediaInfo.retained]);
 
 
   const skipNext = useCallback(async () => {
+    if (mediaInfo.retained) return;
     try {
       await invoke("media_next");
     } catch (e) {
       console.error("Failed to skip next:", e);
     }
-  }, []);
+  }, [mediaInfo.retained]);
 
   const skipPrevious = useCallback(async () => {
+    if (mediaInfo.retained) return;
     try {
       await invoke("media_previous");
     } catch (e) {
       console.error("Failed to skip previous:", e);
     }
-  }, []);
+  }, [mediaInfo.retained]);
 
   // Slide-push animation for prev/next buttons
   const prevFront = useAnimation();
@@ -1868,7 +1831,7 @@ function App() {
     setDzIslandMode(prev => {
       if (prev === 'calendar') {
         // Return to music mode if media is present and playing and music mode is enabled, otherwise status
-        return (settingsMusicModeEnabled && mediaInfo.has_media && isPlaying) ? 'music' : 'status';
+        return (settingsMusicModeEnabled && mediaInfo.has_media) ? 'music' : 'status';
       }
       return 'calendar';
     });
@@ -1991,7 +1954,7 @@ function App() {
   const collapseAfterShelfDrag = () => {
     setIsHovered(false);
     setIsNotchHovered(false);
-    setDzIslandMode(mediaInfo.has_media && isPlaying && settingsMusicCompactNotch ? 'music' : 'status');
+    setDzIslandMode(mediaInfo.has_media && settingsMusicCompactNotch ? 'music' : 'status');
   };
   const shelfDrag = useRef({ active: false, until: 0 });
   const shelfCollapseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -2116,6 +2079,7 @@ function App() {
     }
     if (dzIslandMode === 'status') return 36;
     if (isMusicMode && isHovered) {
+      if (mediaInfo.retained) return 260;
       const hasProgressBar = (mediaInfo.duration_ms ?? 0) > 0;
       let h = mediaLayout === 'compact' ? (hasProgressBar ? 132 : 116) : 120;
       if (mediaLayout === 'compact') {
@@ -2222,7 +2186,7 @@ function App() {
           }
           setIsHovered(false);
           if (dzIslandMode === 'command-center' || dzIslandMode === 'calendar') rememberedModeRef.current = dzIslandMode;
-          const targetMode = mediaInfo.has_media && isPlaying && settingsMusicCompactNotch ? 'music' : 'status';
+          const targetMode = mediaInfo.has_media && settingsMusicCompactNotch ? 'music' : 'status';
           if (dzIslandMode === 'music') {
             setDzIslandMode(targetMode);
           } else if (dzIslandMode === 'command-center' || dzIslandMode === 'calendar' || dzIslandMode === 'status' || dzIslandMode === 'shelf' || dzIslandMode === 'agent') {
@@ -2265,7 +2229,24 @@ function App() {
                     exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.1 } }}
                     transition={{ type: "spring", stiffness: 500, damping: 30 }}
                   >
-                    {mediaLayout === 'compact' ? (
+                    {mediaInfo.retained ? (
+                      <section className="retained-media" aria-label={t("media.lastKnown")}>
+                        {albumArtUrl && <img src={albumArtUrl} alt={t("media.art")} />}
+                        <strong>{mediaInfo.title}</strong>
+                        <span>{mediaInfo.artist}</span>
+                        <small role="status">{t("media.waitingForWindows")}</small>
+                        <button onClick={event => {
+                          event.stopPropagation();
+                          const empty: MediaInfo = { title: "", artist: "", has_media: false, is_playing: false };
+                          currentMedia.current = empty;
+                          setMediaInfo(empty);
+                          setIsPlaying(false);
+                          setAlbumArtUrl(null);
+                          setIsHovered(false);
+                          setDzIslandMode('status');
+                        }}>{t("media.clearLastKnown")}</button>
+                      </section>
+                    ) : mediaLayout === 'compact' ? (
                       <CompactMediaPlayer
                         mediaInfo={mediaInfo}
                         albumArtUrl={albumArtUrl}
@@ -2593,6 +2574,7 @@ function App() {
                                   <motion.div
                                     key="album-art"
                                     className="album-art-glow-wrapper"
+                                    title={mediaInfo.retained ? t("media.waitingForWindows") : mediaInfo.title}
                                     initial={{ opacity: 0, scale: 0.8 }}
                                     animate={{ opacity: 1, scale: 1 }}
                                     exit={{ opacity: 0, y: -20, scale: 0.8, filter: "blur(8px)" }}

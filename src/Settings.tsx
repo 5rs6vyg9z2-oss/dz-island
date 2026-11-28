@@ -140,6 +140,8 @@ function SettingsApp() {
           {!query.trim() && activeTab === "general" && (
             <GeneralTab
               autostart={settings.autostart}
+              autostartBusy={settings.autostartBusy}
+              autostartError={settings.autostartError}
               weekStart={settings.weekStart}
               changeWeekStart={settings.changeWeekStart}
               toggleAutostart={settings.toggleAutostart}

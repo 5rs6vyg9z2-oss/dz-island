@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { parseCcLayout, parsePanelOrder, type CcLayout, type PanelId } from "../panelOrder";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, emit } from "@tauri-apps/api/event";
@@ -53,6 +53,9 @@ function parseDrives(val: string | null): string[] {
 
 export function useSettings() {
   const [autostart, setAutostart] = useState(false);
+  const [autostartBusy, setAutostartBusy] = useState(true);
+  const [autostartError, setAutostartError] = useState('');
+  const autostartLock = useRef(false);
   const [weatherEnabled, setWeatherEnabled] = useState(true);
   const [calendarEnabled, setCalendarEnabled] = useState(true);
   const [timerEnabled, setTimerEnabled] = useState(true);
@@ -383,7 +386,8 @@ export function useSettings() {
 
     invoke<boolean>("get_autostart")
       .then(setAutostart)
-      .catch(() => {});
+      .catch(error => setAutostartError(String(error)))
+      .finally(() => setAutostartBusy(false));
 
     getVersion()
       .then((ver) => setAppVersion(ver))
@@ -601,11 +605,20 @@ export function useSettings() {
 
   // ── Autostart ──
   const toggleAutostart = async () => {
+    if (autostartLock.current || autostartBusy) return;
+    autostartLock.current = true;
+    setAutostartBusy(true);
+    setAutostartError('');
     try {
       const next = !(await invoke<boolean>("get_autostart"));
-      await invoke("set_autostart", { enabled: next });
-      setAutostart(next);
-    } catch (err) {}
+      setAutostart(await invoke<boolean>("set_autostart", { enabled: next }));
+    } catch (error) {
+      setAutostartError(String(error));
+      await invoke<boolean>("get_autostart").then(setAutostart).catch(() => {});
+    } finally {
+      autostartLock.current = false;
+      setAutostartBusy(false);
+    }
   };
 
   // ── Simple boolean toggles ──
@@ -1240,6 +1253,8 @@ export function useSettings() {
   return {
     // System
     autostart,
+    autostartBusy,
+    autostartError,
     toggleAutostart,
     autoUpdate,
     toggleAutoUpdate,

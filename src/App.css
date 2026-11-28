@@ -2862,3 +2862,9 @@ img {
 @keyframes question-clock-glow { 50% { background:rgba(255,172,57,.4); box-shadow:0 0 0 2px #ffd387,0 0 20px #ffb340b0; } }
 @media (prefers-reduced-motion:reduce) { .time-flip-container.clock-has-question { animation:none; } }
 .time-flip-container:focus-visible { outline:2px solid #73d9bd; outline-offset:2px; }
+
+.retained-media { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px; text-align: center; }
+.retained-media img { width: 72px; height: 72px; object-fit: cover; border-radius: 12px; }
+.retained-media strong { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.retained-media small { opacity: .7; }
+.retained-media button { border: 1px solid currentColor; border-radius: 8px; padding: 6px 12px; background: transparent; color: inherit; cursor: pointer; }

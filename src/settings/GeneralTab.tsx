@@ -6,6 +6,8 @@ import { LANGUAGES, getLanguagePreference, setLanguagePreference, useT } from ".
 
 interface GeneralTabProps {
   autostart: boolean;
+  autostartBusy: boolean;
+  autostartError: string;
   weekStart: string;
   changeWeekStart: (value: string) => void;
   toggleAutostart: () => void;
@@ -28,6 +30,8 @@ interface GeneralTabProps {
 
 export function GeneralTab({
   autostart,
+  autostartBusy,
+  autostartError,
   weekStart,
   changeWeekStart,
   toggleAutostart,
@@ -55,9 +59,9 @@ export function GeneralTab({
   return (
     <>
       <SettingSection id="general-system" title={t("general.system")} defaultOpen>
-        <SettingRow icon={Power} label={t("general.launchAtLogin")} desc={t("general.launchAtLogin.desc")}>
+        <SettingRow icon={Power} label={t("general.launchAtLogin")} desc={autostartError || (autostartBusy ? t("general.autostartSaving") : t("general.launchAtLogin.desc"))}>
           <label className="toggle-switch">
-            <input type="checkbox" checked={autostart} onChange={toggleAutostart} />
+            <input type="checkbox" checked={autostart} disabled={autostartBusy} aria-busy={autostartBusy} onChange={toggleAutostart} />
             <span className="slider"></span>
           </label>
         </SettingRow>

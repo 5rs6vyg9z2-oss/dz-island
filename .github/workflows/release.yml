@@ -29,6 +29,8 @@ jobs:
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
+      - name: Test media continuity
+        run: bun test scripts/tests/media-continuity.test.ts
       - name: Test local HTTP boundary
         shell: pwsh
         run: |
@@ -51,6 +53,8 @@ jobs:
         run: ./scripts/test-portable-update.ps1
       - name: Test Zeus Bluetooth and estimate transitions
         run: 'cargo test --release --manifest-path src-tauri/Cargo.toml --bin dz-island zeus_estimate::'
+      - name: Test Windows startup shortcut
+        run: cargo test --release --manifest-path src-tauri/Cargo.toml --bin dz-island autostart_tests -- --test-threads=1
       - name: Test pending agent question recovery
         run: cargo test --release --manifest-path src-tauri/Cargo.toml --bin dz-island question_recovery_tests
       - uses: msys2/setup-msys2@v2

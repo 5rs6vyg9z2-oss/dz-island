@@ -1,4 +1,8 @@
 {
+  "media.lastKnown": "Última mídia conhecida",
+  "media.waitingForWindows": "Sem atualização do Windows · controles indisponíveis",
+  "media.clearLastKnown": "Ocultar mídia",
+  "general.autostartSaving": "Verificando a inicialização do Windows…",
   "general.system": "Sistema",
   "general.app": "Aplicativo",
   "general.launchAtLogin": "Iniciar com o Windows",

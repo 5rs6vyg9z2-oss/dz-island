@@ -1,4 +1,8 @@
 {
+  "media.lastKnown": "Last known media",
+  "media.waitingForWindows": "Waiting for Windows · controls unavailable",
+  "media.clearLastKnown": "Hide media",
+  "general.autostartSaving": "Checking Windows startup…",
   "general.system": "System",
   "general.app": "App",
   "general.launchAtLogin": "Launch at Login",
