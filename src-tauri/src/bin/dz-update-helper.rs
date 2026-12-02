@@ -75,8 +75,56 @@ fn result(plan:&Plan,status:&str,message:&str) {
     let _=fs::create_dir_all(path.parent().unwrap());
     let _=fs::write(path,serde_json::json!({"status":status,"version":plan.version,"message":message}).to_string());
 }
-fn restart(root:&Path, app:&str)->Result<()> {
-    std::process::Command::new(root.join(app)).current_dir(root).creation_flags(0x08000000).spawn()?;Ok(())
+fn launch(root: &Path, app: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(root.join(app));
+    command.current_dir(root).creation_flags(0x08000000);
+    command
+}
+
+fn start_and_verify(stage: &Path, root: &Path, app: &str) -> Result<()> {
+    let ready = stage.join("app-started.flag");
+    if ready.exists() {
+        return Err("Startup confirmation already exists".into());
+    }
+    let mut child = launch(root, app).env("DZ_ISLAND_UPDATE_READY_FILE", &ready).spawn()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Err(format!("Updated application exited during startup: {status}").into());
+        }
+        if ready.is_file() {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Err("Updated application did not confirm startup".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn discard_work(stage: &Path) {
+    let _ = fs::remove_file(stage.join("package.zip"));
+    let _ = fs::remove_dir_all(stage.join("unpack"));
+}
+
+fn prune_confirmed_backups(stage: &Path, root: &Path) {
+    let updates = root.join("data/updates");
+    if stage.parent() != Some(updates.as_path()) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(updates) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path != stage
+            && entry.file_type().is_ok_and(|kind| kind.is_dir() && !kind.is_symlink())
+            && entry.file_name().to_str().is_some_and(|name| name.parse::<u128>().is_ok())
+            && path.join("confirmed.flag").is_file()
+        {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
 }
 fn apply(stage:&Path,plan:&Plan,names:&[String],app:&str)->Result<()> {
     let mut changed=Vec::new();
@@ -94,7 +142,7 @@ fn apply(stage:&Path,plan:&Plan,names:&[String],app:&str)->Result<()> {
                 .map_err(|error| format!("Installing {name}: {error}"))?;
         } Ok(())
     })();
-    if let Err(error)=installation {
+    if let Err(error) = installation.and_then(|()| start_and_verify(stage, &plan.root, app)) {
         let mut message=error.to_string();
         for (name,existed) in changed.iter().rev() {
             let target=child(&plan.root,name)?;
@@ -108,9 +156,17 @@ fn apply(stage:&Path,plan:&Plan,names:&[String],app:&str)->Result<()> {
             };
             if let Err(error) = restored { message.push_str(&format!("; restoring {name}: {error}")); }
         }
-        result(plan,"failed",&message);let _=restart(&plan.root,app);return Err(message.into());
+        discard_work(stage);
+        result(plan,"failed",&message);
+        let _ = launch(&plan.root, app).spawn();
+        return Err(message.into());
     }
-    result(plan,"installed","Update installed; settings preserved.");restart(&plan.root,app)
+    result(plan,"installed","Update installed; settings preserved.");
+    discard_work(stage);
+    if fs::write(stage.join("confirmed.flag"), b"confirmed").is_ok() {
+        prune_confirmed_backups(stage, &plan.root);
+    }
+    Ok(())
 }
 fn run()->Result<()> {
     let mut args=std::env::args_os().skip(1);let path=PathBuf::from(args.next().ok_or("Missing plan")?);

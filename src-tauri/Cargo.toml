@@ -88,7 +88,7 @@ zip = { version = "=9.8.2", default-features = false, features = ["deflate"] }
 tauri-plugin-autostart = "2.5.1"
 window-vibrancy = "0.7.1"
 wmi = "0.14"
-tokio = { version = "1", features = ["time", "sync"] }
+tokio = { version = "1", features = ["time", "sync", "fs", "io-util"] }
 webview2-com = "0.39"
 image = "0.25"
 tauri-plugin-drag = "2.1.1"

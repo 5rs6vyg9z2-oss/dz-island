@@ -42,15 +42,37 @@ Write-Output '7 archive boundary tests passed.'
 # Exercise replacement, restart and rollback with harmless mock applications.
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $mockSource = Join-Path $testRoot 'mock.cs'
-$template = 'using System; using System.IO; using System.Threading; class Mock { static void Main(string[] args) { string root = AppDomain.CurrentDomain.BaseDirectory; if (args.Length != 0) { File.WriteAllText(Path.Combine(root,"background.ready"),"ready"); Thread.Sleep(45000); return; } File.WriteAllText(Path.Combine(root,"restarted.txt"),"MARKER"); } }'
+$template = @'
+using System;
+using System.IO;
+using System.Threading;
+class Mock {
+    static void Main(string[] args) {
+        string root = AppDomain.CurrentDomain.BaseDirectory;
+        if (args.Length != 0) {
+            File.WriteAllText(Path.Combine(root, "background.ready"), "ready");
+            Thread.Sleep(45000);
+            return;
+        }
+        if ("MARKER" == "broken") Environment.Exit(1);
+        File.WriteAllText(Path.Combine(root, "restarted.txt"), "MARKER");
+        var ready = Environment.GetEnvironmentVariable("DZ_ISLAND_UPDATE_READY_FILE");
+        if (!String.IsNullOrEmpty(ready)) {
+            File.WriteAllText(ready, "ready");
+            Thread.Sleep(1000);
+        }
+    }
+}
+'@
 $oldExe = Join-Path $testRoot 'old.exe'
 $newExe = Join-Path $testRoot 'new.exe'
-foreach ($item in @(@{marker='old';path=$oldExe},@{marker='new';path=$newExe})) {
+$brokenExe = Join-Path $testRoot 'broken.exe'
+foreach ($item in @(@{marker='old';path=$oldExe},@{marker='new';path=$newExe},@{marker='broken';path=$brokenExe})) {
     [IO.File]::WriteAllText($mockSource,$template.Replace('MARKER',$item.marker))
     & $compiler /nologo /target:winexe "/out:$($item.path)" $mockSource
     if ($LASTEXITCODE -ne 0) { throw 'Mock application compilation failed.' }
 }
-foreach ($scenario in @('replace','legacy','running-background','rollback')) {
+foreach ($scenario in @('replace','legacy','running-background','rollback','startup-failure')) {
     $stage = Join-Path $testRoot $scenario
     $root = Join-Path $stage 'installed'
     [void][IO.Directory]::CreateDirectory((Join-Path $root 'data'))
@@ -61,7 +83,8 @@ foreach ($scenario in @('replace','legacy','running-background','rollback')) {
     [IO.File]::WriteAllText((Join-Path $root 'WebView2Loader.dll'),'old-loader')
     $archive = [IO.Compression.ZipFile]::Open((Join-Path $stage 'package.zip'),[IO.Compression.ZipArchiveMode]::Create)
     try {
-        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$newExe,$app)
+        $replacement = if ($scenario -eq 'startup-failure') { $brokenExe } else { $newExe }
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$replacement,$app)
         foreach ($name in @('LICENSE.txt','WebView2Loader.dll')) {
             $entry=$archive.CreateEntry($name); $writer=[IO.StreamWriter]::new($entry.Open())
             try { $writer.Write('new-content') } finally { $writer.Dispose() }
@@ -89,12 +112,14 @@ foreach ($scenario in @('replace','legacy','running-background','rollback')) {
     }
     Start-Sleep -Milliseconds 800
     $result=Get-Content -LiteralPath (Join-Path $root 'data/update-result.json') -Raw | ConvertFrom-Json
-    $expected=if($scenario -eq 'rollback'){'failed'}else{'installed'}
-    $marker=if($scenario -eq 'rollback'){'old'}else{'new'}
+    $failed = $scenario -in @('rollback','startup-failure')
+    $expected=if($failed){'failed'}else{'installed'}
+    $marker=if($failed){'old'}else{'new'}
     if ($result.status -ne $expected) { throw "Unexpected $scenario result: $($result.status)" }
     if ([IO.File]::ReadAllText((Join-Path $root 'restarted.txt')) -ne $marker) { throw "Incorrect application restarted after $scenario" }
     if ([IO.File]::ReadAllText((Join-Path $root 'data/settings.json')) -ne 'preserved') { throw 'Settings were lost.' }
-    if ($scenario -eq 'rollback' -and [IO.File]::ReadAllText((Join-Path $root 'LICENSE.txt')) -ne 'old-license') { throw 'Rollback did not restore all files.' }
+    if ($failed -and [IO.File]::ReadAllText((Join-Path $root 'LICENSE.txt')) -ne 'old-license') { throw 'Rollback did not restore all files.' }
+    if ((Test-Path (Join-Path $stage 'package.zip')) -or (Test-Path (Join-Path $stage 'unpack'))) { throw 'Temporary update files were left behind.' }
     Write-Output "PASS $scenario and restart"
 }
-Write-Output '4 install/restart/rollback tests passed.'
+Write-Output '5 install/restart/rollback tests passed.'

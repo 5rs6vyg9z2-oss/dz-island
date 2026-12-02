@@ -4,29 +4,33 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: windows-release
   cancel-in-progress: false
 jobs:
-  release:
+  build:
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
       - name: Assign a version for this update
+        id: version
         shell: pwsh
         run: |
           $base = (Get-Content package.json -Raw | ConvertFrom-Json).version.Split('.')
           $version = "$($base[0]).$($base[1]).${{ github.run_number }}"
           bun run bump $version
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
       - name: Test media continuity
@@ -57,7 +61,7 @@ jobs:
         run: cargo test --release --manifest-path src-tauri/Cargo.toml --bin dz-island autostart_tests -- --test-threads=1
       - name: Test pending agent question recovery
         run: cargo test --release --manifest-path src-tauri/Cargo.toml --bin dz-island question_recovery_tests
-      - uses: msys2/setup-msys2@v2
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
           msystem: MINGW64
           update: true
@@ -122,6 +126,28 @@ jobs:
             "$sha  $($variant.asset)"
           }
           @($checksums; ((Get-FileHash -LiteralPath $setup).Hash.ToLowerInvariant() + "  DZ-Island-Setup.exe")) | Set-Content SHA256SUMS.txt -Encoding ascii
+      - name: Upload verified release packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-packages
+          if-no-files-found: error
+          path: |
+            DZ-Island-Setup.exe
+            DZ-Island-portable-windows-x64.zip
+            DZ-Island-windows-x64.zip
+            SHA256SUMS.txt
+  publish:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Download verified release packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-packages
       - name: Publish the stable release
         shell: pwsh
         env:
@@ -134,7 +160,7 @@ jobs:
           - Inicialização com o Windows corrigida na versão portátil: o botão grava o atalho, verifica o estado real e exibe falhas sem fingir sucesso.
           - A última capa e o título permanecem na ilha durante perda da sessão de mídia; o painel sinaliza a ausência de atualização e retoma os dados ao vivo automaticamente.
           - A integração de perguntas continua dependendo do canal local disponível no agente; perguntas comuns do chat não são espelhadas automaticamente.
-          - Novo executável DZ-Island.exe e instalador em português. Configurações e atualizações de versões existentes continuam compatíveis.
+          - O atualizador confirma que a versão abriu, restaura a anterior se necessário e controla os arquivos temporários.
           - Motor de bateria: leitura alternativa do Windows e HID quando o protocolo específico não fornece porcentagem, com diagnóstico da origem e dos IDs.
           - Receptores identificados sem leitura permanecem visíveis com bateria indisponível, sem porcentagens inventadas.
           - Attack Shark: interpretação passiva ampliada para a família X8 e outros modelos BK; X8 Pro ainda requer validação no hardware.
