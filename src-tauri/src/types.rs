@@ -63,7 +63,7 @@ pub enum MonitorMode {
 impl MonitorMode {
     pub fn from_setting(value: Option<&str>) -> Self {
         match value {
-            Some("all") => MonitorMode::All,
+            None | Some("all") => MonitorMode::All,
             Some("specific") => MonitorMode::Specific,
             _ => MonitorMode::Primary,
         }

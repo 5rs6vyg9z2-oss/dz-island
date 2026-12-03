@@ -476,6 +476,8 @@ function App() {
     setWindowLabel(getCurrentWebviewWindow().label);
   }, []);
   const isNotchWindow = windowLabel === 'main' || windowLabel.startsWith('main-');
+  const isSecondaryNotch = windowLabel.startsWith('main-');
+  const shouldTrackMedia = !isSecondaryNotch || isHovered;
 
   // Update state
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -1530,9 +1532,10 @@ function App() {
 
   const [mediaSessions, setMediaSessions] = useState<MediaSession[]>([]);
   useEffect(() => {
+    if (!shouldTrackMedia) return;
     const unlisten = listen<typeof mediaSessions>("media-sessions", (event) => setMediaSessions(event.payload ?? []));
     return () => { unlisten.then(fn => fn()); };
-  }, []);
+  }, [shouldTrackMedia]);
 
   const agentCurrent = useRef<AgentActivity | null>(null);
   const agentRevision = useRef(0);
@@ -1623,6 +1626,7 @@ function App() {
   currentMedia.current = mediaInfo;
 
   useEffect(() => {
+    if (!shouldTrackMedia) return;
     let disposed = false;
     const applyMedia = (incoming: MediaInfo | null | undefined) => {
       if (disposed || !incoming) return;
@@ -1644,7 +1648,7 @@ function App() {
       disposed = true;
       void unlisten.then(stop => stop());
     };
-  }, []);
+  }, [shouldTrackMedia]);
 
   // Media controls via Tauri commands
   /* Unused saveAndBroadcast removed to fix TS build error */
@@ -2004,7 +2008,7 @@ function App() {
   }, [agentActivity, windowLabel, dzIslandMode, isHovered]);
 
   // Music mode shows any time we have media info (playing or paused) and music mode setting is enabled
-  const isMusicMode = mediaInfo.has_media && dzIslandMode === 'music' && settingsMusicModeEnabled;
+  const isMusicMode = mediaInfo.has_media && dzIslandMode === 'music' && settingsMusicModeEnabled && (!isSecondaryNotch || isHovered);
 
   // Second clock beside the time
   const showDualClock = settingsDualClockEnabled && !settingsLegacyMode && dualTime !== "";
@@ -2023,6 +2027,7 @@ function App() {
   const agentWings = windowLabel !== 'main' && !!agentActivity && isNotchWindow && !isHovered && (dzIslandMode === 'status' || isMusicMode);
 
   const getDynamicWidth = () => {
+    if (isSecondaryNotch && !isHovered) return 140 + dualClockExtra + (agentWings ? 24 : 0);
     const widgetsRowWidth = isHovered && statusWidgets.left.length + statusWidgets.right.length > 0
       ? Math.min(200 + Math.max(statusWidgets.left.length, statusWidgets.right.length) * 2 * 65, 530) + dualClockExtra
       : 0;
@@ -2097,7 +2102,10 @@ function App() {
   useEffect(() => {
     if (tourActive || !isNotchWindow) return;
     // The expanded controls can now exceed the native 420px canvas.
-    invoke('set_window_height', { height: dzIslandMode === 'command-center' && isHovered ? 660 : 420 }).catch(() => {});
+    const resize = () => invoke('set_window_height', { height: dzIslandMode === 'command-center' && isHovered ? 660 : 420 }).catch(() => {});
+    void resize();
+    const unlisten = listen('monitors-changed', resize);
+    return () => { void unlisten.then(stop => stop()); };
   }, [dzIslandMode, isHovered, tourActive, isNotchWindow]);
 
   // Album tints the whole notch, collapsed pill included. The expanded state
@@ -2466,7 +2474,7 @@ function App() {
                             {/* Left: update activity (takes priority), visualizer (music), or weather (command-center, calendar) */}
                             <div className="side-content left">
                               {agentWings && agentActivity ? (
-                                <AgentLeft activity={agentActivity} dot={isMusicMode} />
+                                <AgentLeft activity={agentActivity} dot={isMusicMode || isSecondaryNotch} />
                               ) : updateAvailable && showUpdateIndicator ? (
                                 <AnimatePresence>
                                   <motion.div

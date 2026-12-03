@@ -1433,6 +1433,7 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                     }
                     let Ok(w_hwnd) = win.hwnd() else { continue };
                     let Some((mx, my, _mw, _mh)) = monitor_rect_for_hwnd(w_hwnd) else { continue };
+                    let window_scale = win.scale_factor().unwrap_or(cached_scale);
                     {
                         let fullscreen_here = current_is_fs && fg_info.is_some_and(|(screen, _, _)| screen.left == mx && screen.top == my);
                         if !is_dock {
@@ -1461,16 +1462,16 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                                 true
                             } else if is_dock {
                                 crate::state::dock_rects().lock().ok().and_then(|m| m.get(&label).copied()).is_some_and(|dr| {
-                                    let d_left = mx + (dr.x as f64 * cached_scale) as i32;
-                                    let d_right = d_left + (dr.width as f64 * cached_scale) as i32;
-                                    let trigger_y = screen.bottom - (56.0 * cached_scale) as i32;
+                                    let d_left = mx + (dr.x as f64 * window_scale) as i32;
+                                    let d_right = d_left + (dr.width as f64 * window_scale) as i32;
+                                    let trigger_y = screen.bottom - (56.0 * window_scale) as i32;
                                     rect.left < d_right - 4 && rect.right > d_left + 4 && rect.bottom > trigger_y + 4
                                 })
                             } else {
                                 crate::state::notch_rects().lock().ok().and_then(|m| m.get(&label).copied()).is_some_and(|nr| {
-                                    let n_left = mx + (nr.x as f64 * cached_scale) as i32;
-                                    let n_right = n_left + (nr.width as f64 * cached_scale) as i32;
-                                    let trigger_y = screen.top + (36.0 * cached_scale) as i32;
+                                    let n_left = mx + (nr.x as f64 * window_scale) as i32;
+                                    let n_right = n_left + (nr.width as f64 * window_scale) as i32;
+                                    let trigger_y = screen.top + (36.0 * window_scale) as i32;
                                     rect.left < n_right - 4 && rect.right > n_left + 4 && rect.top < trigger_y - 4
                                 })
                             }
@@ -3425,30 +3426,23 @@ pub fn wire_window_events(app: &AppHandle, window: &tauri::WebviewWindow, kind: 
                 sync_overlays(&app_for_events);
             }
             tauri::WindowEvent::ScaleFactorChanged { .. } => {
-                match kind {
-                    crate::types::WindowKind::Notch => {
-                        let w = win_for_events.clone();
-                        let h = app_for_events.clone();
-                        tauri::async_runtime::spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                            register_appbar(w);
-                            sync_overlays(&h);
-                        });
-                    }
-                    crate::types::WindowKind::Dock => {
-                        let h = app_for_events.clone();
-                        if crate::state::get_flag(crate::state::dock_appbar_registered(), &label_for_events) {
-                            let w = win_for_events.clone();
-                            tauri::async_runtime::spawn(async move {
-                                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                                register_dock_appbar(w);
-                                sync_overlays(&h);
-                            });
-                        } else {
-                            sync_overlays(&h);
+                let window = win_for_events.clone();
+                let app = app_for_events.clone();
+                let label = label_for_events.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    match kind {
+                        crate::types::WindowKind::Notch => {
+                            if crate::state::get_flag(crate::state::main_appbar_registered(), &label) { register_appbar(window); }
+                            else { reposition_notch(&app, &window); }
+                        }
+                        crate::types::WindowKind::Dock => {
+                            if crate::state::get_flag(crate::state::dock_appbar_registered(), &label) { register_dock_appbar(window); }
+                            else { reposition_autohide_dock(&app, window); }
                         }
                     }
-                }
+                    sync_overlays(&app);
+                });
             }
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
@@ -3521,7 +3515,15 @@ pub fn create_monitor_window(app: &AppHandle, kind: crate::types::WindowKind, la
     });
 }
 
-fn reposition_all_windows(app_handle: &AppHandle) {
+fn reposition_notch(app: &AppHandle, window: &tauri::WebviewWindow) {
+    if let Some(monitor) = crate::monitors::monitor_for_window_label(app, crate::types::WindowKind::Notch, window.label()) {
+        let height = (420.0 * crate::utils::get_dz_island_scale(app) * monitor.scale_factor()).round() as u32;
+        let _ = window.set_position(tauri::PhysicalPosition::new(monitor.position().x, monitor.position().y));
+        let _ = window.set_size(tauri::PhysicalSize::new(monitor.size().width, height));
+    }
+}
+
+pub(crate) fn reposition_all_windows(app_handle: &AppHandle) {
     if SHUTTING_DOWN.load(Ordering::Relaxed) {
         return;
     }
@@ -3531,6 +3533,8 @@ fn reposition_all_windows(app_handle: &AppHandle) {
         if crate::state::is_notch_label(&label) {
             if crate::state::get_flag(crate::state::main_appbar_registered(), &label) {
                 register_appbar(win);
+            } else {
+                reposition_notch(app_handle, &win);
             }
         } else if crate::state::is_dock_label(&label) {
             // Only reposition the dock if it's enabled in settings.
@@ -3558,6 +3562,7 @@ fn reposition_all_windows(app_handle: &AppHandle) {
             if let Ok(hwnd) = win.hwnd() { re_assert_topmost(hwnd); }
         }
     }
+    let _ = app_handle.emit("monitors-changed", ());
 }
 
 fn reposition_autohide_dock(app_handle: &AppHandle, dock_win: tauri::WebviewWindow) {

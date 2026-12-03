@@ -205,3 +205,48 @@ pub fn sync_monitor_windows(app: &AppHandle) {
 
     MONITOR_SYNC_IN_PROGRESS.store(false, Ordering::SeqCst);
 }
+
+
+fn topology(app: &AppHandle, monitors: &[Monitor]) -> Vec<crate::monitor_layout::Screen> {
+    let primary = find_primary_index(app, monitors);
+    monitors.iter().enumerate().map(|(index, monitor)| crate::monitor_layout::Screen {
+        id: monitor_stable_id(monitor, index), x: monitor.position().x, y: monitor.position().y,
+        width: monitor.size().width, height: monitor.size().height,
+        scale_milli: (monitor.scale_factor() * 1000.0).round() as u32, primary: index == primary,
+    }).collect()
+}
+
+fn missing_monitor_windows(app: &AppHandle, monitors: &[Monitor]) -> bool {
+    let desired = [WindowKind::Dock, WindowKind::Notch].into_iter().flat_map(|kind| {
+        if kind == WindowKind::Dock && get_setting_str(app, "dz-island-dock-enabled").as_deref() == Some("false") {
+            Vec::<String>::new()
+        } else { desired_extra_windows(app, kind, monitors).into_keys().collect() }
+    }).collect::<std::collections::HashSet<_>>();
+    let existing = app.webview_windows().into_keys().filter(|label| monitor_suffix(label).is_some()
+        && (is_notch_label(label) || is_dock_label(label))).collect::<std::collections::HashSet<_>>();
+    desired != existing
+}
+
+pub fn start_topology_watcher(app: AppHandle) {
+    std::thread::spawn(move || {
+        let initial = app.available_monitors().unwrap_or_default();
+        let mut tracker = crate::monitor_layout::TopologyTracker::new(topology(&app, &initial));
+        let mut repair_at = std::time::Instant::now();
+        while !SHUTTING_DOWN.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if SHUTTING_DOWN.load(Ordering::Relaxed) { break; }
+            let Ok(monitors) = app.available_monitors() else { continue };
+            if monitors.is_empty() { continue; }
+            let changed = tracker.observe(topology(&app, &monitors));
+            let repair = if repair_at.elapsed() >= std::time::Duration::from_secs(12) {
+                repair_at = std::time::Instant::now();
+                missing_monitor_windows(&app, &monitors)
+            } else { false };
+            if changed || repair {
+                crate::diagnostics::log(&format!("monitors: reconcile {} screens (topology={changed}, repair={repair})", monitors.len()));
+                crate::services::reposition_all_windows(&app);
+                repair_at = std::time::Instant::now();
+            }
+        }
+    });
+}

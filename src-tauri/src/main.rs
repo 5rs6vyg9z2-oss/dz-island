@@ -9,6 +9,7 @@ mod windows_accent;
 mod services;
 mod commands;
 mod monitors;
+mod monitor_layout;
 mod updater;
 mod update_policy;
 mod notch_hit_test;
@@ -357,6 +358,7 @@ fn main() {
             let _ = COMMAND_SENDER.set(tx.clone());
             let _hook = services::setup_keyboard_hook(app.handle().clone());
             setup_taskbar_hook();
+            crate::monitors::start_topology_watcher(app.handle().clone());
             start_window_style_guard(app.handle().clone());
             setup_audio_visualization(app.handle().clone());
             setup_settings_watcher(app.handle().clone());

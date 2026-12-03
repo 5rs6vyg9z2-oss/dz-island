@@ -42,6 +42,8 @@ jobs:
           ./agent-http-tests.exe
           rustc --edition=2021 --test src-tauri/src/update_policy.rs -o update-policy-tests.exe
           ./update-policy-tests.exe
+          rustc --edition=2021 --test src-tauri/src/monitor_layout.rs -o monitor-layout-tests.exe
+          ./monitor-layout-tests.exe
           rustc --edition=2021 --test src-tauri/src/notch_hit_test.rs -o notch-hit-tests.exe
           ./notch-hit-tests.exe
           rustc --edition=2021 --test src-tauri/src/zeus_estimate_math.rs -o zeus-estimate-tests.exe

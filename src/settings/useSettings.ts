@@ -198,13 +198,13 @@ export function useSettings() {
   });
   const [notchMode, setNotchMode] = useState("fixed");
   const [dockMonitorMode, setDockMonitorMode] = useState<MonitorMode>(
-    () => (localStorage.getItem("dz-island-dock-monitor-mode") as MonitorMode) || "primary"
+    () => (localStorage.getItem("dz-island-dock-monitor-mode") as MonitorMode) || "all"
   );
   const [dockMonitorId, setDockMonitorId] = useState(
     () => localStorage.getItem("dz-island-dock-monitor-id") || ""
   );
   const [notchMonitorMode, setNotchMonitorMode] = useState<MonitorMode>(
-    () => (localStorage.getItem("dz-island-notch-monitor-mode") as MonitorMode) || "primary"
+    () => (localStorage.getItem("dz-island-notch-monitor-mode") as MonitorMode) || "all"
   );
   const [notchMonitorId, setNotchMonitorId] = useState(
     () => localStorage.getItem("dz-island-notch-monitor-id") || ""
