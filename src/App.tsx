@@ -475,6 +475,9 @@ function App() {
   useEffect(() => {
     setWindowLabel(getCurrentWebviewWindow().label);
   }, []);
+  useEffect(() => {
+    if (windowLabel === 'main') void invoke('frontend_ready').catch(console.error);
+  }, [windowLabel]);
   const isNotchWindow = windowLabel === 'main' || windowLabel.startsWith('main-');
   const isSecondaryNotch = windowLabel.startsWith('main-');
   const shouldTrackMedia = !isSecondaryNotch || isHovered;

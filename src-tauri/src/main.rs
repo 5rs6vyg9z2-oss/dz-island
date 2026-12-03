@@ -273,6 +273,7 @@ fn main() {
             updater::check_for_updates,
             updater::install_update,
             updater::get_update_state,
+            updater::frontend_ready,
             caldav::caldav_connect,
             caldav::caldav_disconnect,
             calendar_sync::caldav_sync_now,
@@ -444,7 +445,6 @@ fn main() {
                     .build(app)?;
             }
             startup::mark("setup finished");
-            updater::confirm_startup();
             Ok(())
         })
         .build(tauri::generate_context!())

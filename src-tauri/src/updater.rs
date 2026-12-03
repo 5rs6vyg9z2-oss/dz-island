@@ -85,6 +85,14 @@ impl Drop for Staging {
     }
 }
 
+#[tauri::command]
+pub fn frontend_ready(window: tauri::Window) {
+    if window.label() == "main" {
+        crate::diagnostics::log("frontend: primary island ready");
+        confirm_startup();
+    }
+}
+
 pub fn confirm_startup() {
     let Some(ready) = std::env::var_os("DZ_ISLAND_UPDATE_READY_FILE").map(PathBuf::from) else { return };
     let Ok(data) = crate::utils::portable_data_dir() else { return };

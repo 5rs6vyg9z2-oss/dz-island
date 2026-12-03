@@ -1,7 +1,7 @@
 [package]
 name = "dz-island"
 default-run = "dz-island"
-version = "1.19.0"
+version = "1.19.1"
 description = ""
 edition = "2021"
 license = "GPL-3.0-only"

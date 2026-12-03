@@ -1,6 +1,6 @@
 [package]
 name = "dz-island-installer"
-version = "1.19.0"
+version = "1.19.1"
 description = "DZ Island installer"
 edition = "2021"
 license = "GPL-3.0-only"
