@@ -12,6 +12,7 @@ jobs:
   build:
     outputs:
       version: ${{ steps.version.outputs.version }}
+      republish: ${{ steps.version.outputs.republish }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -31,6 +32,9 @@ jobs:
           bun run bump $version
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "version=$version" >> $env:GITHUB_OUTPUT
+          # Replacing a published version requires an explicit commit trailer.
+          $republish = @((git log -1 --format=%B)) -contains "Republish-Version: $version"
+          "republish=$($republish.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
       - name: Test media continuity
@@ -147,6 +151,7 @@ jobs:
       contents: write
     env:
       RELEASE_VERSION: ${{ needs.build.outputs.version }}
+      REPUBLISH_VERSION: ${{ needs.build.outputs.republish }}
     steps:
       - name: Download verified release packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -159,8 +164,13 @@ jobs:
         run: |
           $tag = "v$env:RELEASE_VERSION"
           $existing = gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName 2>$null
-          if ($LASTEXITCODE -eq 0) { throw 'Version already exists. Commit a new version before publishing another release.' }
+          $exists = $LASTEXITCODE -eq 0
+          if ($exists -and $env:REPUBLISH_VERSION -ne 'true') { throw 'Version already exists. Commit a new version or explicitly authorize replacement with a Republish-Version trailer.' }
           @'
+          - Identificação automática de desktop ou notebook pelo firmware informado ao Windows.
+          - Em desktops, o botão de economia de energia abre os seletores de entrada e saída de áudio; notebooks mantêm o controle de energia.
+          - Seleção de microfone, fones e alto-falantes diretamente na ilha, com indicação do dispositivo padrão.
+          - Pacotes 1.19.1 atualizados mantendo a numeração: instalações que já estão na 1.19.1 precisam baixar novamente para receber estas alterações.
           - Adaptação automática a mudanças de monitores, incluindo posições negativas e telas na vertical.
           - Ilha principal completa e ilhas secundárias compactas, com menos processamento de mídia enquanto recolhidas.
           - Atualização confirmada somente depois que a interface principal carregar; falhas de abertura acionam a recuperação da versão anterior.
@@ -182,7 +192,15 @@ jobs:
           O receptor USB do Zeus Pro continua sem fornecer bateria, carregamento ou desligamento: sem Bluetooth, esses estados exigem controle manual da estimativa.
           '@ | Set-Content release-notes.md -Encoding utf8
           "`nCommit: $env:GITHUB_SHA" | Add-Content release-notes.md -Encoding utf8
-          gh release create $tag DZ-Island-Setup.exe DZ-Island-portable-windows-x64.zip DZ-Island-windows-x64.zip SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "DZ Island $env:RELEASE_VERSION" --notes-file release-notes.md
+          if ($exists) {
+            gh release upload $tag DZ-Island-Setup.exe DZ-Island-portable-windows-x64.zip DZ-Island-windows-x64.zip SHA256SUMS.txt --clobber --repo $env:GITHUB_REPOSITORY
+            if ($LASTEXITCODE -ne 0) { throw 'Release asset replacement failed' }
+            gh api --method PATCH "repos/$env:GITHUB_REPOSITORY/git/refs/tags/$tag" -f "sha=$env:GITHUB_SHA" -F force=true
+            if ($LASTEXITCODE -ne 0) { throw 'Release tag update failed' }
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY --title "DZ Island $env:RELEASE_VERSION" --notes-file release-notes.md --latest
+          } else {
+            gh release create $tag DZ-Island-Setup.exe DZ-Island-portable-windows-x64.zip DZ-Island-windows-x64.zip SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "DZ Island $env:RELEASE_VERSION" --notes-file release-notes.md
+          }
           if ($LASTEXITCODE -ne 0) { throw 'GitHub release failed' }
           if ($env:RELEASE_VERSION -eq '1.11.3') {
             gh release edit v1.11.2 --repo $env:GITHUB_REPOSITORY --prerelease --notes 'Substituída pela versão estável 1.11.3, com instalador nativo. Use a Release estável mais recente.'
