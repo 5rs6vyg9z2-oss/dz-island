@@ -2,7 +2,7 @@ use serde::Serialize;
 use windows::core::{IUnknown, Interface, GUID, HRESULT, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
-    eCommunications, eConsole, eMultimedia, eRender, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
@@ -34,7 +34,11 @@ unsafe fn device_name(device: &IMMDevice) -> String {
     let Ok(mut value) = store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME) else { return "Audio device".into() };
     let name = PropVariantToStringAlloc(&value)
         .ok()
-        .map(|s| String::from_utf16_lossy(s.as_wide()))
+        .map(|s| {
+            let name = String::from_utf16_lossy(s.as_wide());
+            CoTaskMemFree(Some(s.0 as *const _));
+            name
+        })
         .unwrap_or_else(|| "Audio device".into());
     let _ = PropVariantClear(&mut value);
     name
@@ -46,18 +50,18 @@ impl Drop for ComApartment {
 }
 
 pub fn zeus_present() -> Result<bool, String> {
-    list_devices().map(|devices| devices.iter().any(|device| crate::zeus_estimate_math::is_zeus_pro(&device.name)))
+    list_devices(eRender).map(|devices| devices.iter().any(|device| crate::zeus_estimate_math::is_zeus_pro(&device.name)))
 }
 
-fn list_devices() -> Result<Vec<AudioDevice>, String> {
+fn list_devices(flow: EDataFlow) -> Result<Vec<AudioDevice>, String> {
     unsafe {
         let _apartment = ComApartment(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok());
         let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
         let default = enumerator
-            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .GetDefaultAudioEndpoint(flow, eConsole)
             .ok()
             .and_then(|d| device_id(&d));
-        let devices = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).map_err(|e| e.to_string())?;
+        let devices = enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE).map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         for i in 0..devices.GetCount().map_err(|e| e.to_string())? {
             let Ok(device) = devices.Item(i) else { continue };
@@ -93,8 +97,8 @@ fn set_default(id: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn get_audio_devices() -> Result<Vec<AudioDevice>, String> {
-    tauri::async_runtime::spawn_blocking(list_devices).await.map_err(|e| e.to_string())?
+pub async fn get_audio_devices(input: Option<bool>) -> Result<Vec<AudioDevice>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_devices(if input.unwrap_or(false) { eCapture } else { eRender })).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

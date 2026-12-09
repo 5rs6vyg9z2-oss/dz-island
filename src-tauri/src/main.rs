@@ -27,6 +27,8 @@ mod launchers;
 mod hotkeys;
 mod connections;
 mod audio_devices;
+mod computer_info;
+mod computer_kind;
 mod dock_bluetooth;
 mod zeus_estimate;
 mod zeus_estimate_math;
@@ -192,6 +194,7 @@ fn main() {
             get_drives,
             open_dock_extra,
             audio_devices::get_audio_devices,
+            computer_info::get_computer_kind,
             audio_devices::set_default_audio_device,
             connections::get_lan_status,
             connections::open_ethernet_settings,

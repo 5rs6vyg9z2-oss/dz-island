@@ -692,5 +692,9 @@
   "notch.agentSound.reset": "Restaurar",
   "dock.battery.unavailable": "Bateria indisponível",
   "dock.bluetooth.connected": "Conectado",
-  "dock.battery.menu": "Bateria dos dispositivos"
+  "dock.battery.menu": "Bateria dos dispositivos",
+  "connections.audio.controls": "Entrada e saída de áudio",
+  "connections.audio.input": "Entrada",
+  "connections.audio.output": "Saída",
+  "connections.audio.inputEmpty": "Nenhum microfone disponível"
 }

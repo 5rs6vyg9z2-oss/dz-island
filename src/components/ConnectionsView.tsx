@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronLeft, Lock, X, Bluetooth, Check, Speaker } from "lucide-react";
+import { ChevronLeft, Lock, X, Bluetooth, Check, Speaker, Mic } from "lucide-react";
 import { useT } from "../i18n";
 import { setVisibleInterval } from "../hooks/visibleInterval";
 
@@ -105,6 +105,8 @@ export function ConnectionsView({ kind, onBack, onOpenWindowsSettings, tip = () 
   const [networks, setNetworks] = useState<WifiNetwork[] | null>(null);
   const [devices, setDevices] = useState<BluetoothDeviceInfo[] | null>(null);
   const [outputs, setOutputs] = useState<OutputDevice[] | null>(null);
+  const [audioInput, setAudioInput] = useState(false);
+  const requestId = useRef(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [passwordFor, setPasswordFor] = useState<string | null>(null);
@@ -120,23 +122,29 @@ export function ConnectionsView({ kind, onBack, onOpenWindowsSettings, tip = () 
   }, [passwordFor]);
 
   const refresh = useCallback(async () => {
+    const request = ++requestId.current;
     try {
       if (kind === "wifi") setNetworks(await invoke<WifiNetwork[]>("wifi_scan"));
-      else if (kind === "audio") setOutputs(await invoke<OutputDevice[]>("get_audio_devices"));
+      else if (kind === "audio") {
+        const result = await invoke<OutputDevice[]>("get_audio_devices", { input: audioInput });
+        if (request !== requestId.current) return;
+        setOutputs(result);
+      }
       else setDevices(await invoke<BluetoothDeviceInfo[]>("bluetooth_devices"));
       setError("");
     } catch (e) {
+      if (request !== requestId.current) return;
       setError(String(e));
       if (kind === "wifi") setNetworks((prev) => prev ?? []);
       else if (kind === "audio") setOutputs((prev) => prev ?? []);
       else setDevices((prev) => prev ?? []);
     }
-  }, [kind]);
+  }, [kind, audioInput]);
 
   useEffect(() => {
     void refresh();
     const timer = setVisibleInterval(() => void refresh(), REFRESH_MS);
-    return () => clearInterval(timer);
+    return () => { clearInterval(timer); ++requestId.current; };
   }, [refresh]);
 
   const t = useT();
@@ -145,11 +153,11 @@ export function ConnectionsView({ kind, onBack, onOpenWindowsSettings, tip = () 
     setError("");
     try {
       await action();
+      await refresh();
     } catch (e) {
       setError(String(e));
     } finally {
       setBusy("");
-      setTimeout(() => void refresh(), 1200);
     }
   };
 
@@ -176,8 +184,8 @@ export function ConnectionsView({ kind, onBack, onOpenWindowsSettings, tip = () 
   const list = kind === "wifi" ? networks : kind === "audio" ? outputs : devices;
   const loading = list === null;
   const empty = list?.length === 0;
-  const title = t(kind === "wifi" ? "connections.wifi.title" : kind === "audio" ? "connections.audio.title" : "connections.bluetooth.title");
-  const emptyText = t(kind === "wifi" ? "connections.wifi.empty" : kind === "audio" ? "connections.audio.empty" : "connections.bluetooth.empty");
+  const title = t(kind === "wifi" ? "connections.wifi.title" : kind === "audio" ? "connections.audio.controls" : "connections.bluetooth.title");
+  const emptyText = t(kind === "wifi" ? "connections.wifi.empty" : kind === "audio" ? (audioInput ? "connections.audio.inputEmpty" : "connections.audio.empty") : "connections.bluetooth.empty");
 
   return (
     <div className="cv-root" onClick={(e) => e.stopPropagation()}>
@@ -189,6 +197,14 @@ export function ConnectionsView({ kind, onBack, onOpenWindowsSettings, tip = () 
         <button className="cv-link" onClick={onOpenWindowsSettings}>{t("connections.windowsSettings")}</button>
       </div>
 
+      {kind === "audio" && <div className="cv-audio-tabs" role="tablist" aria-label={t("connections.audio.controls")}>
+        {[false, true].map((input) => <button key={String(input)} role="tab" aria-selected={audioInput === input} disabled={!!busy}
+          onClick={() => { if (input !== audioInput) { ++requestId.current; setOutputs(null); setError(""); setAudioInput(input); } }}>
+          {input ? <Mic size={14} /> : <Speaker size={14} />}
+          {t(input ? "connections.audio.input" : "connections.audio.output")}
+        </button>)}
+      </div>}
+
       <div className="cv-list">
         {loading && <div className="cv-hint">{kind === "wifi" ? t("connections.scanning") : t("connections.loading")}</div>}
         {!loading && empty && !error && <div className="cv-hint">{emptyText}</div>}
@@ -197,15 +213,17 @@ export function ConnectionsView({ kind, onBack, onOpenWindowsSettings, tip = () 
           <div
             key={o.id}
             className={`cv-row${o.is_default ? " connected" : ""}${busy === o.id ? " busy" : ""}`}
-            onClick={() => { if (!o.is_default) void run(o.id, () => invoke("set_default_audio_device", { id: o.id })); }}
+            role="button" tabIndex={busy ? -1 : 0} aria-pressed={o.is_default} aria-disabled={!!busy}
+            onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } }}
+            onClick={() => { if (!busy && !o.is_default) void run(o.id, () => invoke("set_default_audio_device", { id: o.id })); }}
           >
-            <Speaker size={13} className="cv-bt-icon" />
+            {audioInput ? <Mic size={13} className="cv-bt-icon" /> : <Speaker size={13} className="cv-bt-icon" />}
             <span className="cv-name">{o.name}</span>
             {o.is_default ? <Check size={14} /> : <span className="cv-status">{busy === o.id ? t("connections.switching") : ""}</span>}
           </div>
         ))}
 
-        {kind === "audio" && <AppVolumes />}
+        {kind === "audio" && !audioInput && <AppVolumes />}
 
         {kind === "wifi" && networks?.map((n) => (
           <div key={n.ssid}>

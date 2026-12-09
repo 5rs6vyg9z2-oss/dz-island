@@ -456,7 +456,8 @@ function App() {
   const [bluetoothEnabled, setBluetoothEnabled] = useState(true);
   const [settingsLegacyMode, setSettingsLegacyMode] = useState(() => localStorage.getItem("dz-island-legacy-mode") === "true");
   const [ccView, setCcView] = useState<'main' | 'wifi' | 'bluetooth' | 'audio'>('main');
-  const showConnections = !settingsLegacyMode && ccView !== 'main';
+  const showConnections = ccView === 'audio' || (!settingsLegacyMode && ccView !== 'main');
+  const [computerKind, setComputerKind] = useState<'desktop' | 'notebook' | 'unknown'>('unknown');
   const [lanStatus, setLanStatus] = useState<{ present: boolean; connected: boolean; name: string } | null>(null);
   const showLan = !settingsLegacyMode && !!lanStatus?.connected && !(wifiStatus?.enabled && wifiStatus.connected);
   const [batterySaverEnabled, setBatterySaverEnabled] = useState(false);
@@ -1484,6 +1485,7 @@ function App() {
 
   // Load bluetooth/volume/brightness state on mount
   useEffect(() => {
+    invoke<'desktop' | 'notebook' | 'unknown'>("get_computer_kind").then(setComputerKind).catch(console.error);
     invoke<boolean>("get_bluetooth_state").then(setBluetoothEnabled).catch(() => { });
     invoke<boolean>("get_battery_saver_state").then(setBatterySaverEnabled).catch(() => { });
     invoke<boolean>("has_battery").then((present) => {
@@ -2079,6 +2081,7 @@ function App() {
     if (dzIslandMode === 'calendar') return settingsCalendarEnabled ? (caldav.connected ? 350 : 310) : 262;
     if (dzIslandMode === 'command-center') {
       if (!isHovered) return 36;
+      if (ccView === 'audio') return 300;
       const tileRows = Math.ceil(ccResolved.tiles.length / 2);
       const tilesH = tileRows ? tileRows * 42 + (tileRows - 1) * 10 + 14 : 0;
       const buttonsH = ccResolved.buttons.length ? 44 : 0;
@@ -2779,12 +2782,13 @@ function App() {
                         <MoonIcon />
                       </button>
                       <button
-                        className={`cc-circular-btn ${batterySaverEnabled ? 'active' : ''}`}
+                        className={`cc-circular-btn ${computerKind !== 'desktop' && batterySaverEnabled ? 'active' : ''}`}
                         style={ccStyle("buttons", "battery-saver")}
-                        {...tip(t("cc.batterySaver"))}
-                        onClick={(e) => { e.stopPropagation(); openBatterySaverSettings(); }}
+                        aria-label={t(computerKind === 'desktop' ? "connections.audio.controls" : "cc.batterySaver")}
+                        {...tip(t(computerKind === 'desktop' ? "connections.audio.controls" : "cc.batterySaver"))}
+                        onClick={(e) => { e.stopPropagation(); if (computerKind === 'desktop') setCcView('audio'); else openBatterySaverSettings(); }}
                       >
-                        <BatterySaverIcon />
+                        {computerKind === 'desktop' ? <VolumeHighIcon /> : <BatterySaverIcon />}
                       </button>
                       <button
                         className="cc-circular-btn"
