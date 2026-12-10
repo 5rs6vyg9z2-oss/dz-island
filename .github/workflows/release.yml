@@ -170,11 +170,11 @@ jobs:
           - Identificação automática de desktop ou notebook pelo firmware informado ao Windows.
           - Em desktops, o botão de economia de energia abre os seletores de entrada e saída de áudio; notebooks mantêm o controle de energia.
           - Seleção de microfone, fones e alto-falantes diretamente na ilha, com indicação do dispositivo padrão.
-          - Pacotes 1.19.1 atualizados mantendo a numeração: instalações que já estão na 1.19.1 precisam baixar novamente para receber estas alterações.
+          - Indicadores de bateria compactos para todos os dispositivos: somente ícone e porcentagem na barra, com nome e detalhes ao passar o mouse.
+          - Versão 1.19.2 detectável pelo atualizador das instalações 1.19.1, sem reinstalação manual.
           - Adaptação automática a mudanças de monitores, incluindo posições negativas e telas na vertical.
           - Ilha principal completa e ilhas secundárias compactas, com menos processamento de mídia enquanto recolhidas.
           - Atualização confirmada somente depois que a interface principal carregar; falhas de abertura acionam a recuperação da versão anterior.
-          - Versão mantida em 1.19.1, igual à instalação local validada.
           - Inicialização com o Windows corrigida na versão portátil: o botão grava o atalho, verifica o estado real e exibe falhas sem fingir sucesso.
           - A última capa e o título permanecem na ilha durante perda da sessão de mídia; o painel sinaliza a ausência de atualização e retoma os dados ao vivo automaticamente.
           - A integração de perguntas continua dependendo do canal local disponível no agente; perguntas comuns do chat não são espelhadas automaticamente.
