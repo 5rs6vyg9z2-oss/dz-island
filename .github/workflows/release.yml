@@ -167,11 +167,14 @@ jobs:
           $exists = $LASTEXITCODE -eq 0
           if ($exists -and $env:REPUBLISH_VERSION -ne 'true') { throw 'Version already exists. Commit a new version or explicitly authorize replacement with a Republish-Version trailer.' }
           @'
+          - Responder a uma pergunta em qualquer ilha encerra o aviso correspondente em todas as telas.
+          - Todas as ilhas reconciliam as perguntas pendentes a cada cinco segundos para recuperar eventos perdidos.
+          - Encerramentos duplicados preservam as próximas perguntas da fila.
           - Identificação automática de desktop ou notebook pelo firmware informado ao Windows.
           - Em desktops, o botão de economia de energia abre os seletores de entrada e saída de áudio; notebooks mantêm o controle de energia.
           - Seleção de microfone, fones e alto-falantes diretamente na ilha, com indicação do dispositivo padrão.
           - Indicadores de bateria compactos para todos os dispositivos: somente ícone e porcentagem na barra, com nome e detalhes ao passar o mouse.
-          - Versão 1.19.2 detectável pelo atualizador das instalações 1.19.1, sem reinstalação manual.
+          - Versão 1.19.3 detectável pelo atualizador das instalações anteriores, sem reinstalação manual.
           - Adaptação automática a mudanças de monitores, incluindo posições negativas e telas na vertical.
           - Ilha principal completa e ilhas secundárias compactas, com menos processamento de mídia enquanto recolhidas.
           - Atualização confirmada somente depois que a interface principal carregar; falhas de abertura acionam a recuperação da versão anterior.
