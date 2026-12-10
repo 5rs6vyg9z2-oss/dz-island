@@ -38,7 +38,7 @@ jobs:
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
       - name: Test media continuity
-        run: bun test scripts/tests/media-continuity.test.ts
+        run: bun test scripts/tests/media-continuity.test.ts scripts/tests/agent-question-state.test.ts
       - name: Test local HTTP boundary
         shell: pwsh
         run: |

@@ -27,6 +27,7 @@ import { DEFAULT_PANEL_ORDER, parseCcLayout, parsePanelOrder, resolveCcLayout, t
 import { NotchProgressBorder } from "./components/NotchProgressBorder";
 import { SurfaceShape } from "./components/SurfaceShape";
 import { AgentLeft, AgentDot, type AgentActivity } from "./components/AgentStatus";
+import { resolveQuestion } from "./components/agentQuestionState";
 import { CodexCompanion } from "./components/CodexCompanion";
 import { ZeusEstimate } from "./components/ZeusEstimate";
 import type { WidgetConfig } from "./components/StatusWidgetConfig";
@@ -1557,6 +1558,18 @@ function App() {
     }
   }
 
+  function resolveAgentQuestion(id: number) {
+    closedAgentQuestions.current.add(id);
+    if (closedAgentQuestions.current.size > 256) {
+      const oldest = closedAgentQuestions.current.values().next().value;
+      if (oldest !== undefined) closedAgentQuestions.current.delete(oldest);
+    }
+    agentRevision.current += 1;
+    const next = resolveQuestion(agentCurrent.current, agentQueue.current, id);
+    agentQueue.current = next.queue;
+    if (next.current !== agentCurrent.current) displayAgent(next.current);
+  }
+
   useEffect(() => {
     const identity = (event: AgentActivity) =>
       JSON.stringify([event.name, event.project, event.session, event.state, event.ask?.id, event.detail]);
@@ -1602,9 +1615,10 @@ function App() {
       }
     };
     const unlisten = listen<AgentActivity | null>("agent-activity", ({ payload }) => receiveActivity(payload));
+    const unlistenResolved = listen<number>("agent-question-resolved", ({ payload }) => resolveAgentQuestion(payload));
     let disposed = false;
     const restoreQuestions = async () => {
-      if (disposed || windowLabelRef.current !== 'main') return;
+      if (disposed || !(windowLabelRef.current === 'main' || windowLabelRef.current.startsWith('main-'))) return;
       try {
         const revision = agentRevision.current;
         const pending = await invoke<AgentActivity[]>('agent_pending_questions');
@@ -1624,6 +1638,7 @@ function App() {
       window.clearInterval(recoveryTimer);
       clearTimeout(agentTimer.current);
       unlisten.then(fn => fn());
+      unlistenResolved.then(fn => fn());
     };
   }, []);
 
@@ -2955,13 +2970,7 @@ function App() {
                         const id = agentActivity.ask.id;
                         agentRevision.current += 1;
                         await invoke('agent_answer', { id, allow, choices: choices ?? [] });
-                        closedAgentQuestions.current.add(id);
-                        if (closedAgentQuestions.current.size > 256) {
-                          const oldest = closedAgentQuestions.current.values().next().value;
-                          if (oldest !== undefined) closedAgentQuestions.current.delete(oldest);
-                        }
-                        agentRevision.current += 1;
-                        displayAgent(agentQueue.current.shift() ?? null);
+                        resolveAgentQuestion(id);
                       }}
                     />
                   </motion.div>
