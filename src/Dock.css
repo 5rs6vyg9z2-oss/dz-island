@@ -1175,9 +1175,3 @@ body {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-
-.dock-bluetooth-name {
-  max-width: 88px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}

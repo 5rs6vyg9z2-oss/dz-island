@@ -1654,12 +1654,11 @@ const Dock = memo(function Dock() {
                       : `${device.percent}%`;
                     return (
                       <button type="button" key={device.id} className="dock-bluetooth-device"
-                        title={[device.name, battery, device.detail].filter(Boolean).join(" · ")}
+                        aria-label={[device.name, battery, device.charging ? t("battery.charging") : ""].filter(Boolean).join(" · ")}
+                        title={[device.name, battery, device.charging ? t("battery.charging") : "", device.detail].filter(Boolean).join(" · ")}
                         onClick={event => { event.stopPropagation(); invoke("open_battery_menu").catch(console.error); }}>
                         <DeviceIcon size={14} aria-hidden="true" />
-                        <span className="dock-bluetooth-name">{device.name}</span>
-                        {device.charging && <span aria-label={t("battery.charging")}>⚡</span>}
-                        {device.connected && <span>{device.percent === null ? "—" : battery}</span>}
+                        <span>{device.connected && device.percent !== null ? battery : "—"}</span>
                       </button>
                     );
                   })}
