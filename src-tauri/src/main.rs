@@ -12,6 +12,8 @@ mod monitors;
 mod monitor_layout;
 mod updater;
 mod update_policy;
+mod update_retry;
+mod json_security;
 mod notch_hit_test;
 mod uninstall_registry;
 mod native_uninstall;

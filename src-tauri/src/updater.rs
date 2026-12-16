@@ -8,6 +8,8 @@ use tokio::io::AsyncWriteExt;
 use crate::update_policy::{version, valid_package, REPO, MAX_PACKAGE};
 static STATE: Mutex<Option<(Instant, UpdateCheckResult, Option<Asset>)>> = Mutex::new(None);
 static INSTALLING: AtomicBool = AtomicBool::new(false);
+static CHECK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static CHECK_RETRY: Mutex<Option<crate::update_retry::RetrySchedule>> = Mutex::new(None);
 const RETRY_DELAY: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
@@ -140,6 +142,21 @@ pub fn get_update_state() -> UpdateCheckResult {
 }
 #[tauri::command]
 pub async fn check_for_updates(app: AppHandle, force: bool) -> Result<UpdateCheckResult, String> {
+    let _check = CHECK_LOCK.lock().await;
+    // Manual checks must also respect GitHub's rate-limit deadline.
+    if let Some(wait) = CHECK_RETRY.lock().ok().and_then(|retry| retry.as_ref().and_then(|retry| retry.remaining())) {
+        return Err(format!("Nova consulta de atualização disponível em {} segundos.", wait.as_secs().saturating_add(1)));
+    }
+    let result = fetch_update(app, force).await;
+    if let Ok(mut retry) = CHECK_RETRY.lock() {
+        let retry = retry.get_or_insert_with(Default::default);
+        if result.is_ok() { retry.succeeded(); }
+        else if retry.remaining().is_none() { retry.failed(None, None, unix_seconds()); }
+    }
+    result
+}
+
+async fn fetch_update(app: AppHandle, force: bool) -> Result<UpdateCheckResult, String> {
     if !force {
         if let Some(result) = STATE.lock().ok().and_then(|s| s.as_ref().filter(|(at, _, _)| at.elapsed() < Duration::from_secs(3600)).map(|(_, r, _)| r.clone())) { return Ok(result); }
     }
@@ -148,6 +165,14 @@ pub async fn check_for_updates(app: AppHandle, force: bool) -> Result<UpdateChec
     let (result, asset) = if response.status() == reqwest::StatusCode::NOT_FOUND {
         (UpdateCheckResult::default(), None)
     } else {
+        if !response.status().is_success() {
+            let retry_after = response.headers().get("retry-after").and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<u64>().ok());
+            let reset = (response.headers().get("x-ratelimit-remaining").and_then(|value| value.to_str().ok()) == Some("0"))
+                .then(|| response.headers().get("x-ratelimit-reset").and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<u64>().ok())).flatten();
+            if let Ok(mut retry) = CHECK_RETRY.lock() {
+                retry.get_or_insert_with(Default::default).failed(retry_after, reset, unix_seconds());
+            }
+        }
         let response = response.error_for_status().map_err(|e| e.to_string())?;
         let release: Release = serde_json::from_slice(&bounded_body(response, 2 * 1024 * 1024).await?).map_err(|e| e.to_string())?;
         let candidate = version(&release.tag_name);
@@ -261,7 +286,9 @@ pub fn start(app: AppHandle) {
                 Err(error) => crate::diagnostics::log(&format!("updater check: {error}")),
                 _ => {}
             }
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            let wait = CHECK_RETRY.lock().ok().and_then(|retry| retry.as_ref().and_then(|retry| retry.remaining()))
+                .unwrap_or(Duration::from_secs(60));
+            tokio::time::sleep(wait).await;
         }
     });
 }

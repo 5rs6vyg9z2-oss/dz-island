@@ -2,7 +2,7 @@
   "name": "dz-island",
   "private": true,
   "license": "GPL-3.0-only",
-  "version": "1.19.3",
+  "version": "1.19.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,7 +12,9 @@
     "bump": "bun scripts/bump-version.mjs"
   },
   "overrides": {
-    "esbuild": "^0.28.1"
+    "esbuild": "^0.28.1",
+    "semver": "^6.3.2",
+    "source-map-js": "^1.2.2"
   },
   "dependencies": {
     "@crabnebula/tauri-plugin-drag": "^2.1.0",

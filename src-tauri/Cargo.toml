@@ -1,7 +1,7 @@
 [package]
 name = "dz-island"
 default-run = "dz-island"
-version = "1.19.3"
+version = "1.19.4"
 description = ""
 edition = "2021"
 license = "GPL-3.0-only"
@@ -22,7 +22,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2.11", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 windows-core = "0.62"
 windows = { version = "0.62", features = [
   "Win32_UI_Input_KeyboardAndMouse",
@@ -90,7 +90,9 @@ window-vibrancy = "0.7.1"
 wmi = "0.14"
 tokio = { version = "1", features = ["time", "sync", "fs", "io-util"] }
 webview2-com = "0.39"
-image = "0.25"
+# Keep the image formats used for previews; AVIF encoding is unused and pulled
+# an unmaintained procedural macro through ravif/rav1e.
+image = { version = "0.25", default-features = false, features = ["rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 tauri-plugin-drag = "2.1.1"
 tauri-plugin-dialog = "2"
 rustfft = "6"
