@@ -19,6 +19,7 @@ mod uninstall_registry;
 mod native_uninstall;
 mod diagnostics;
 mod taskbar_pins;
+mod pin_sync;
 mod tray_icons;
 mod caldav;
 mod calendar_sync;
@@ -365,6 +366,7 @@ fn main() {
             let _hook = services::setup_keyboard_hook(app.handle().clone());
             setup_taskbar_hook();
             crate::monitors::start_topology_watcher(app.handle().clone());
+            crate::taskbar_pins::start_sync(app.handle().clone());
             start_window_style_guard(app.handle().clone());
             setup_audio_visualization(app.handle().clone());
             setup_settings_watcher(app.handle().clone());

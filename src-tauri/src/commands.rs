@@ -1837,10 +1837,44 @@ pub async fn get_app_icon(app: AppHandle, path: String, name: Option<String>, hw
 
 #[tauri::command]
 pub fn save_pinned_apps(app: AppHandle, apps: Vec<AppInfo>) -> Result<(), String> {
+    let guard = PINNED_APPS_LOCK.lock().map_err(|error| error.to_string())?;
+    write_pinned_apps(&apps)?;
+    drop(guard);
+    let _ = app.emit("pinned-apps-changed", &apps);
+    Ok(())
+}
+
+static PINNED_APPS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn write_pinned_apps(apps: &[AppInfo]) -> Result<(), String> {
     let path = crate::utils::portable_data_dir().map_err(|e| e.to_string())?.join("pinned_apps.json");
     if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
-    let content = serde_json::to_string(&apps).map_err(|e| e.to_string())?;
-    std::fs::write(path, content).map_err(|e| e.to_string())?;
+    let content = serde_json::to_vec(apps).map_err(|e| e.to_string())?;
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, content).map_err(|e| e.to_string())?;
+    std::fs::rename(temporary, path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn sync_taskbar_pins(app: &AppHandle) -> Result<(), String> {
+    let windows = import_taskbar_pins().ok_or("Windows taskbar pins unavailable")?;
+    let guard = PINNED_APPS_LOCK.lock().map_err(|error| error.to_string())?;
+    let dir = crate::utils::portable_data_dir().map_err(|error| error.to_string())?;
+    let bytes = std::fs::read(dir.join("pinned_apps.json")).map_err(|error| error.to_string())?;
+    let mut current: Vec<AppInfo> = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let snapshot = dir.join("taskbar-pin-source.json");
+    let previous: Vec<String> = std::fs::read(&snapshot).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let changed = crate::pin_sync::merge(&mut current, &windows, &previous);
+    if changed > 0 { write_pinned_apps(&current)?; }
+    let keys = windows.iter().map(crate::pin_sync::identity).collect::<Vec<_>>();
+    let temporary = snapshot.with_extension("tmp");
+    std::fs::write(&temporary, serde_json::to_vec(&keys).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    std::fs::rename(temporary, snapshot).map_err(|error| error.to_string())?;
+    drop(guard);
+    if changed > 0 {
+        crate::diagnostics::log(&format!("taskbar pins: synchronized {changed} Windows pin(s)"));
+        let _ = app.emit("pinned-apps-changed", &current);
+    }
     Ok(())
 }
 
@@ -1850,7 +1884,7 @@ pub async fn load_pinned_apps(app: AppHandle) -> Vec<AppInfo> {
     let path = cfg_dir.join("pinned_apps.json");
     let synced_marker = cfg_dir.join("taskbar_pins_synced");
 
-    if !synced_marker.exists() {
+    if !synced_marker.exists() && !path.exists() {
         let imported = tauri::async_runtime::spawn_blocking(import_taskbar_pins).await.ok().flatten();
         if let Some(imported) = imported {
             if !imported.is_empty() {
@@ -1865,12 +1899,14 @@ pub async fn load_pinned_apps(app: AppHandle) -> Vec<AppInfo> {
         if let Ok(apps) = serde_json::from_str(&content) { return apps; }
     }
 
-    vec![
+    let defaults = vec![
         AppInfo { name: "File Explorer".into(), path: "C:\\Windows\\explorer.exe".into(), icon: None, is_running: false, hwnd: None, executable: Some("explorer.exe".into()), all_hwnds: None, args: None },
         AppInfo { name: "Microsoft Edge".into(), path: "msedge".into(), icon: None, is_running: false, hwnd: None, executable: Some("msedge.exe".into()), all_hwnds: None, args: None },
         AppInfo { name: "Notepad".into(), path: "notepad.exe".into(), icon: None, is_running: false, hwnd: None, executable: Some("notepad.exe".into()), all_hwnds: None, args: None },
         AppInfo { name: "Settings".into(), path: "dz-island-settings".into(), icon: None, is_running: false, hwnd: None, executable: None, all_hwnds: None, args: None },
-    ]
+    ];
+    if !path.exists() { let _ = save_pinned_apps(app, defaults.clone()); }
+    defaults
 }
 
 fn import_taskbar_pins() -> Option<Vec<AppInfo>> {

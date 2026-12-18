@@ -821,6 +821,10 @@ const Dock = memo(function Dock() {
         setCustomIcons(icons);
       } catch (_) {}
     };
+    const unlistenPins = listen<AppInfo[]>("pinned-apps-changed", ({ payload }) => {
+      setPinnedApps(payload.map(app => ({ ...app, is_pinned: true })));
+      payload.forEach(app => fetchIcon(app.path));
+    });
     init();
 
     // Sent to one dock by label, a global listen() would get them for every dock.
@@ -863,6 +867,7 @@ const Dock = memo(function Dock() {
       unlistenFullscreen.then(f => f());
       unlistenShellSurface.then(f => f());
       unlistenMonitors.then(f => f());
+      unlistenPins.then(f => f());
     };
   }, []);
 

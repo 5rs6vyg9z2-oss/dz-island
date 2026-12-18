@@ -1,19 +1,18 @@
 
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IPersistFile, CLSCTX_ALL, STGM};
 use windows::Win32::UI::Shell::{
     ExtractIconExW, IShellLinkW, SHGetNameFromIDList, ShellLink,
     SIGDN_DESKTOPABSOLUTEPARSING,
 };
 use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
-use windows::core::{Interface, PCWSTR};
+use windows::core::{Interface, PCWSTR, w};
 
 use crate::types::AppInfo;
 use crate::utils::{icon_to_base64, resolve_shortcut};
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+static PIN_SHORTCUTS: Mutex<Option<Vec<(String, PathBuf)>>> = Mutex::new(None);
 
 fn taskbar_dir() -> Option<PathBuf> {
     let appdata = std::env::var("APPDATA").ok()?;
@@ -30,14 +29,57 @@ fn lnk_files() -> Vec<PathBuf> {
 }
 
 fn taskband_favorites() -> Option<Vec<u8>> {
-    let out = std::process::Command::new("reg")
-        .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband", "/v", "Favorites"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let hex = text.lines().find(|l| l.contains("REG_BINARY"))?.split("REG_BINARY").nth(1)?.trim().to_string();
-    (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()).collect()
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
+    unsafe {
+        let mut size = 0;
+        RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband"), w!("Favorites"), RRF_RT_REG_BINARY, None, None, Some(&mut size)).ok().ok()?;
+        if size > 4 * 1024 * 1024 { return None; }
+        let mut bytes = vec![0u8; size as usize];
+        RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband"), w!("Favorites"), RRF_RT_REG_BINARY, None, Some(bytes.as_mut_ptr().cast()), Some(&mut size)).ok().ok()?;
+        bytes.truncate(size as usize);
+        Some(bytes)
+    }
+}
+
+fn source_fingerprint() -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let blob = taskband_favorites();
+    let directory = taskbar_dir().and_then(|path| std::fs::read_dir(path).ok());
+    if blob.is_none() && directory.is_none() { return None; }
+    let mut files: Vec<_> = directory.into_iter().flatten().filter_map(Result::ok)
+        .map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")))
+        .collect();
+    files.sort();
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    blob.hash(&mut hash);
+    for path in files {
+        path.hash(&mut hash);
+        if let Ok(meta) = std::fs::metadata(path) { meta.len().hash(&mut hash); meta.modified().ok().hash(&mut hash); }
+    }
+    Some(hash.finish())
+}
+
+pub fn start_sync(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        let (mut candidate, mut applied) = (None, None);
+        while !crate::state::SHUTTING_DOWN.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(fingerprint) = source_fingerprint() {
+                if candidate == Some(fingerprint) && applied != Some(fingerprint) {
+                    if let Ok(mut shortcuts) = PIN_SHORTCUTS.lock() { *shortcuts = None; }
+                    match crate::commands::sync_taskbar_pins(&app) {
+                        Ok(()) => applied = Some(fingerprint),
+                        Err(error) => {
+                            crate::diagnostics::log(&format!("taskbar pins sync: {error}"));
+                            std::thread::sleep(std::time::Duration::from_secs(15));
+                        }
+                    }
+                }
+                candidate = Some(fingerprint);
+            } else { candidate = None; }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    });
 }
 
 fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -63,13 +105,15 @@ unsafe fn store_item_path(lnk: &Path) -> Option<String> {
 }
 
 fn effective_target(target: &str, args: &str) -> String {
-    if target.to_lowercase().ends_with("\\update.exe") && args.to_lowercase().contains("--processstart") {
+    // Recent Discord shortcuts use Discord.exe itself as the Squirrel launcher.
+    if args.to_lowercase().contains("--processstart") {
         let exe_name = args
             .split_whitespace()
             .skip_while(|a| !a.eq_ignore_ascii_case("--processStart"))
             .nth(1)
             .map(|s| s.trim_matches('"').to_string());
         if let (Some(exe_name), Some(root)) = (exe_name, Path::new(target).parent()) {
+            if exe_name.contains(['\\', '/']) || !exe_name.to_lowercase().ends_with(".exe") { return target.to_string(); }
             let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
                 .into_iter()
                 .flatten()
@@ -151,9 +195,11 @@ enum Pin {
 
 pub fn read_pins() -> Option<Vec<AppInfo>> {
     let mut files = lnk_files();
-    let blob = taskband_favorites().unwrap_or_default();
+    let source = taskband_favorites();
+    let readable = source.is_some() || taskbar_dir().and_then(|dir| std::fs::read_dir(dir).ok()).is_some();
+    let blob = source.unwrap_or_default();
     let stores = store_pins(&blob);
-    if files.is_empty() && stores.is_empty() { return None; }
+    if files.is_empty() && stores.is_empty() { return readable.then(Vec::new); }
 
     let mut keyed: Vec<(usize, std::time::SystemTime, Pin)> = files
         .drain(..)
@@ -207,16 +253,16 @@ pub fn read_pins() -> Option<Vec<AppInfo>> {
     Some(apps)
 }
 
-fn pin_shortcuts() -> &'static Vec<(String, PathBuf)> {
-    static PINS: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
-    PINS.get_or_init(|| {
+fn pin_shortcuts() -> Vec<(String, PathBuf)> {
+    let mut cache = PIN_SHORTCUTS.lock().unwrap_or_else(|error| error.into_inner());
+    cache.get_or_insert_with(|| {
         lnk_files()
             .into_iter()
             .filter_map(|lnk| {
                 resolve_shortcut(&lnk.to_string_lossy()).map(|(t, args)| (effective_target(&t, &args).to_lowercase(), lnk))
             })
             .collect()
-    })
+    }).clone()
 }
 
 fn expand_env(s: &str) -> String {
@@ -263,7 +309,8 @@ unsafe fn shortcut_custom_icon(lnk: &Path) -> Option<String> {
 pub fn icon_for_target(target: &str) -> Option<String> {
     if target.to_lowercase().starts_with("shell:") { return None; }
     let lower = target.to_lowercase();
-    let (_, lnk) = pin_shortcuts().iter().find(|(t, _)| *t == lower)?;
+    let shortcuts = pin_shortcuts();
+    let (_, lnk) = shortcuts.iter().find(|(t, _)| *t == lower)?;
     unsafe { shortcut_custom_icon(lnk) }
 }
 
@@ -285,5 +332,21 @@ mod tests {
         blob.extend(utf16("Claude_3.6556.1.0_x64__pzs8sxrjxfjjc"));
         let found: Vec<String> = store_pins(&blob).into_iter().map(|(_, t)| t).collect();
         assert_eq!(found, vec!["Claude_pzs8sxrjxfjjc!Claude".to_string()]);
+    }
+
+    #[test]
+    fn discord_exe_launcher_resolves_the_latest_squirrel_installation() {
+        let root = std::env::temp_dir().join(format!("dz-pin-launcher-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("app-1.0.9")).unwrap();
+        std::fs::create_dir_all(root.join("app-1.0.10")).unwrap();
+        let latest = root.join("app-1.0.10").join("Discord.exe");
+        std::fs::write(root.join("app-1.0.9").join("Discord.exe"), b"test fixture").unwrap();
+        std::fs::write(&latest, b"test fixture").unwrap();
+        assert_eq!(effective_target(&root.join("Discord.exe").to_string_lossy(), "--processStart Discord.exe"), latest.to_string_lossy());
+        for version in ["app-1.0.9", "app-1.0.10"] {
+            std::fs::remove_file(root.join(version).join("Discord.exe")).unwrap();
+            std::fs::remove_dir(root.join(version)).unwrap();
+        }
+        std::fs::remove_dir(root).unwrap();
     }
 }

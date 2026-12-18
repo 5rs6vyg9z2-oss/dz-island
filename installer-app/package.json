@@ -2,7 +2,7 @@
   "name": "dz-island-installer",
   "private": true,
   "license": "GPL-3.0-only",
-  "version": "1.19.4",
+  "version": "1.19.5",
   "type": "module",
   "overrides": {
     "semver": "^6.3.2",
