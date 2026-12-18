@@ -180,10 +180,14 @@ void PollKysona(PollContext& ctx) {
                     s.asleep = true;  // the receiver says online but the mouse did not answer: keep the last value
                 }
                 if (!answered) continue;
-                if (!s.connected) {
+                if (!s.connected && !IsRedragon(vid, pid)) {
                     ctx.Claim(vid, pid);
                     break;
                 }
+                // Keep an offline Redragon receiver discoverable by the activity
+                // refresh policy, including when the app starts while the mouse
+                // sleeps. It stays hidden in the dock until its link returns.
+                if (!s.connected) s.asleep = true;
                 auto [keyVid, keyPid] = KeyIds(vid, pid);
                 s.key = L"kysona:" + Hex4(keyVid) + L":" + Hex4(keyPid);
                 if (vid == 0x3710) s.name = PulsarModel(d, pid, battery);

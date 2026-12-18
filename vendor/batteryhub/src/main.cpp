@@ -1542,6 +1542,7 @@ refresh_policy::Mode g_monitorRequest = refresh_policy::Mode::Idle;
 std::set<std::wstring> g_monitorKeys;
 std::set<std::wstring> g_awakeBeforeSleep;
 DWORD g_displayState = 1;  // GUID_CONSOLE_DISPLAY_STATE: 0 off, 1 on, 2 dimmed
+refresh_policy::InputWake g_inputWake;
 
 // Bluetooth connections (GUID_BLUETOOTH_HCI_EVENT) are reported only to windows that registered a
 // handle to the radio.
@@ -1735,6 +1736,15 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 if (g_dzIslandParent && WaitForSingleObject(g_dzIslandParent, 0) == WAIT_OBJECT_0) {
                     DestroyWindow(h);
                     return 0;
+                }
+                bool missingMouse = false;
+                for (const auto& [key, entry] : g_entries)
+                    if (entry.st.kind == DeviceKind::Mouse && !IsEntryHidden(entry) &&
+                        (entry.st.asleep || entry.st.percent < 0)) missingMouse = true;
+                LASTINPUTINFO input{ sizeof(input) };
+                if (GetLastInputInfo(&input) && g_inputWake.Observe(input.dwTime, GetTickCount(), missingMouse)) {
+                    RequestMonitor(refresh_policy::Mode::Arrival, DevicesWithLevel());
+                    RefreshSoon(250);
                 }
                 Reconcile();
             }

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <set>
 #include <string>
@@ -12,6 +13,24 @@
 #include <vector>
 
 namespace refresh_policy {
+
+// Only retry missing mouse readings after actual session input. No hooks, input
+// contents or continuous HID polling; the timestamp is supplied by Windows.
+class InputWake {
+public:
+    bool Observe(uint32_t input, uint32_t now, bool missingMouse) {
+        const bool changed = initialized_ && input != lastInput_;
+        initialized_ = true;
+        lastInput_ = input;
+        if (!changed || !missingMouse || (requested_ && uint32_t(now - lastRequest_) < 10000)) return false;
+        requested_ = true;
+        lastRequest_ = now;
+        return true;
+    }
+private:
+    bool initialized_ = false, requested_ = false;
+    uint32_t lastInput_ = 0, lastRequest_ = 0;
+};
 
 // Sign-in: a receiver can enumerate before its wireless link is up, and many drivers leave a device that
 // does not answer out of the results, so there is nothing to wait for. Always poll at these times.

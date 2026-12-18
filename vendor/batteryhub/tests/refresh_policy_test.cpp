@@ -23,6 +23,21 @@ constexpr unsigned long kPoll = 60000;
 
 int main() {
     using namespace refresh_policy;
+    {
+        InputWake wake;
+        assert(!wake.Observe(1, 100, true)); // initial state is not activity
+        assert(!wake.Observe(1, 1100, true)); // idle must not wake a mouse
+        assert(!wake.Observe(2, 2100, false)); // valid battery needs no retry
+        assert(wake.Observe(3, 3100, true));
+        assert(!wake.Observe(4, 4100, true)); // bounded during continuous activity
+        assert(!wake.Observe(4, 14100, true));
+        assert(wake.Observe(5, 15100, true));
+        InputWake wrap;
+        assert(!wrap.Observe(1, 0xfffffff0u, true));
+        assert(wrap.Observe(2, 0xfffffff1u, true));
+        assert(!wrap.Observe(3, 100, true));
+        assert(wrap.Observe(4, 11000, true)); // Windows tick rollover
+    }
 
     // Startup keeps the whole schedule even when the first poll looks complete: a device whose link is not
     // up yet is often missing from the results.
