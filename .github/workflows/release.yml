@@ -167,6 +167,9 @@ jobs:
           $exists = $LASTEXITCODE -eq 0
           if ($exists -and $env:REPUBLISH_VERSION -ne 'true') { throw 'Version already exists. Commit a new version or explicitly authorize replacement with a Republish-Version trailer.' }
           @'
+          - Novas fixações na barra do Windows passam a ser importadas automaticamente para os docks, preservando os atalhos personalizados e a ordem existente.
+          - Alterações nos fixados são sincronizadas entre os docks das telas; a remoção manual no Island é respeitada.
+          - Lançadores e diretórios de versão do Discord são reconhecidos como o mesmo aplicativo, evitando duplicatas e atualizando o destino antigo.
           - Correções de segurança: serde_json atualizado para 1.0.157; semver, Vite e source-map-js atualizados nos ambientes de desenvolvimento.
           - Removido o codificador AVIF não utilizado que trazia paste sem manutenção, preservando os formatos de pré-visualização existentes.
           - Atualizador respeita Retry-After e o prazo de limite do GitHub, com espera progressiva após falhas e consultas serializadas.
@@ -179,7 +182,7 @@ jobs:
           - Em desktops, o botão de economia de energia abre os seletores de entrada e saída de áudio; notebooks mantêm o controle de energia.
           - Seleção de microfone, fones e alto-falantes diretamente na ilha, com indicação do dispositivo padrão.
           - Indicadores de bateria compactos para todos os dispositivos: somente ícone e porcentagem na barra, com nome e detalhes ao passar o mouse.
-          - Versão 1.19.4 detectável pelo atualizador das instalações anteriores, sem reinstalação manual.
+          - Versão 1.19.5 detectável pelo atualizador das instalações anteriores, sem reinstalação manual.
           - Adaptação automática a mudanças de monitores, incluindo posições negativas e telas na vertical.
           - Ilha principal completa e ilhas secundárias compactas, com menos processamento de mídia enquanto recolhidas.
           - Atualização confirmada somente depois que a interface principal carregar; falhas de abertura acionam a recuperação da versão anterior.
