@@ -389,6 +389,19 @@ pub unsafe fn icon_from_parsing_name(name: &str) -> Option<String> {
     icon
 }
 
+pub unsafe fn process_application_id(process: windows::Win32::Foundation::HANDLE) -> Option<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+
+    let mut buffer = [0u16; 256];
+    let mut length = buffer.len() as u32;
+    let status = GetApplicationUserModelId(process, &mut length, Some(windows::core::PWSTR(buffer.as_mut_ptr())));
+    if status != ERROR_SUCCESS || length <= 1 || length as usize > buffer.len() {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buffer[..length as usize - 1]))
+}
+
 pub unsafe fn icon_to_base64(hicon: HICON) -> Option<String> {
     let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
     let bitmap = factory.CreateBitmapFromHICON(hicon).ok()?;

@@ -1227,6 +1227,58 @@ fn packaged_exe_icon(path: &str) -> Option<String> {
     icon_from_aumid(&aumid)
 }
 
+fn window_package_logo(path: &str, hwnd: isize) -> Option<String> {
+    use std::path::Path;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    const APPS_FOLDER: &str = "shell:AppsFolder\\";
+    let requested = path.trim();
+    let id = if requested.get(..APPS_FOLDER.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(APPS_FOLDER)) {
+        &requested[APPS_FOLDER.len()..]
+    } else {
+        requested
+    };
+    let (family, app_id) = id.split_once('!')?;
+    let mut pid = 0;
+    let image = unsafe {
+        GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid));
+        process_image_path(pid)?
+    };
+    if !package_family_from_windows_apps_path(&image)?.eq_ignore_ascii_case(family) {
+        return None;
+    }
+    let root = Path::new(&image).ancestors().find(|dir| {
+        dir.parent().and_then(Path::file_name).is_some_and(|name| name.eq_ignore_ascii_case("WindowsApps"))
+    })?;
+    let manifest = std::fs::read_to_string(root.join("AppxManifest.xml")).ok()?;
+    let document = roxmltree::Document::parse(&manifest).ok()?;
+    let app = document.descendants().find(|node| {
+        node.is_element() && node.tag_name().name() == "Application"
+            && node.attribute("Id").is_some_and(|value| value.eq_ignore_ascii_case(app_id))
+    })?;
+    let visual = app.children().find(|node| node.is_element() && node.tag_name().name() == "VisualElements")?;
+    let background = visual.attribute("BackgroundColor").and_then(|value| {
+        let rgb = value.strip_prefix('#').filter(|hex| hex.len() == 6)?;
+        let raw = u32::from_str_radix(rgb, 16).ok()?;
+        Some(image::Rgba([(raw >> 16) as u8, (raw >> 8) as u8, raw as u8, 255]))
+    });
+    ["Square44x44Logo", "Square150x150Logo"].iter().find_map(|attribute| {
+        let logo = Path::new(visual.attribute(*attribute)?);
+        if !logo.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
+            return None;
+        }
+        let file = root.join(logo);
+        let Some(background) = background else { return image_file_to_base64(&file.to_string_lossy()); };
+        let icon = image::open(file).ok()?.into_rgba8();
+        let mut tile = image::RgbaImage::from_pixel(icon.width(), icon.height(), background);
+        image::imageops::overlay(&mut tile, &icon, 0, 0);
+        let mut png = std::io::Cursor::new(Vec::new());
+        tile.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        use base64::Engine;
+        Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner())))
+    })
+}
+
 /// Process command line via WMI, used to spot PWAs inside browser processes.
 fn process_command_line(pid: u32) -> Option<String> {
     use serde::Deserialize;
@@ -1537,6 +1589,15 @@ pub async fn get_app_icon(app: AppHandle, path: String, name: Option<String>, hw
             use base64::Engine;
             let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
             return Ok(Some(format!("data:image/png;base64,{}", b64)));
+        }
+    }
+
+    if let Some(hwnd) = hwnd.filter(|_| path.contains('!')) {
+        let logo_path = path.clone();
+        if let Some(logo) = tauri::async_runtime::spawn_blocking(move || window_package_logo(&logo_path, hwnd))
+            .await.unwrap_or(None)
+        {
+            return Ok(Some(logo));
         }
     }
 

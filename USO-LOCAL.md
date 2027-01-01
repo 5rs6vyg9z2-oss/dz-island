@@ -1,10 +1,10 @@
 # DZ Island portátil
 
-Esta cópia local foi modificada em 21 de novembro de 2026. O dock substitui a barra do Windows enquanto estiver aberto. Ao sair pelo menu do DZ Island, a barra original é restaurada. O dock mostra os dispositivos Bluetooth conectados e os demais periféricos detectados pelo motor do BatteryHub. Aparelhos sem leitura aparecem apenas com o nome. O DZ Island abre o motor integrado em segundo plano e usa as mesmas leituras para indicadores, alertas e histórico.
+Quando o Dock está ativado, ele substitui a barra de tarefas do Windows. Desativar o Dock ou sair do DZ Island restaura a barra original. O Dock se esconde ao reconhecer um vídeo em tela cheia no mesmo monitor. Ao sair do vídeo, ele reaparece por três segundos, mesmo se o navegador continuar maximizado, e depois retoma o modo escolhido. Em navegadores, o reconhecimento depende da sessão de mídia que o site expõe ao Windows. O Dock mostra os dispositivos Bluetooth conectados e os demais periféricos detectados pelo motor do BatteryHub. Aparelhos sem leitura aparecem apenas com o nome. O DZ Island abre o motor integrado em segundo plano e usa as mesmas leituras para indicadores, alertas e histórico.
 
 ## Abrir
 
-Abra **Portatil\DZ-Island.exe**. No dock, use Iniciar, Pesquisa, Visão de tarefas, ícones ocultos e os aplicativos fixados. Use **Opções do DZ Island → Sair do DZ Island** para devolver a barra do Windows. O atalho **DZ Island** no Menu Iniciar abre esta cópia. Outro atalho com o mesmo nome na pasta de inicialização do usuário abre o DZ Island ao entrar no Windows. O perfil e as configurações locais ficam em **Portatil\data**. A economia máxima de memória está ativada. Ela desliga a aceleração gráfica do WebView e pode deixar efeitos e animações mais lentos.
+Abra **Portatil\DZ-Island.exe**. No Dock, use Iniciar, Pesquisa, Visão de tarefas, ícones ocultos e os aplicativos fixados. Use **Opções do DZ Island → Sair do DZ Island** para fechar o programa. O atalho **DZ Island** no Menu Iniciar abre esta cópia. Outro atalho com o mesmo nome na pasta de inicialização do usuário abre o DZ Island ao entrar no Windows. O perfil e as configurações locais ficam em **Portatil\data**. A economia máxima de memória está ativada. Ela desliga a aceleração gráfica do WebView e pode deixar efeitos e animações mais lentos.
 
 ## Bateria dos dispositivos
 

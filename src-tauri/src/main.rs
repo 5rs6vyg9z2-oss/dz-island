@@ -292,13 +292,12 @@ fn main() {
             startup::mark("setup started");
             hotkeys::start(app.handle().clone());
             init_taskbar_marker(app.handle());
-            // Crash-recovery: if a previous session was force-killed while the native
-            // taskbar was hidden, restore it now. Runs before the frontend re-hides it
-            // (init_dock fires after a delay), so the flag must be removed first.
+            // Restore the native taskbar if an older version left it hidden.
             if std::env::var_os("DZ_ISLAND_RESTARTING").is_some() {
                 std::env::remove_var("DZ_ISLAND_RESTARTING");
                 RELAUNCHED.store(true, Ordering::Relaxed);
-            } else if taskbar_marker_exists() {
+            }
+            if taskbar_marker_exists() {
                 RELAUNCHED.store(true, Ordering::Relaxed);
                 restore_taskbar_after_crash();
                 NATIVE_TASKBAR_HIDDEN.store(false, Ordering::Relaxed);

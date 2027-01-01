@@ -7,6 +7,7 @@ import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import './Dock.css';
 import './surfaces.css';
 import { SurfaceShape } from "./components/SurfaceShape";
+import { DockAppIcon } from './components/DockAppIcon';
 import { initTheme } from './theme';
 import { useSettingsSync } from './hooks/useSettingsSync';
 import { useT } from './i18n';
@@ -49,11 +50,22 @@ export function appIdentity(p: string, executable?: string, name?: string) {
 
 const itemKey = (app: AppInfo) => appIdentity(app.path, app.executable, app.name);
 
+function shellApplicationId(path: string) {
+  const id = path.trim().toLowerCase().replace(/^shell:appsfolder[\\/]/, '');
+  return /^[^!\\/:]+![^!\\/:]+$/.test(id) ? id : undefined;
+}
+
+function iconKey(path: string, name?: string, hwnd?: number) {
+  return isBrowserHost(path) && name ? `${path}:${name.toLowerCase()}` : hwnd ? `${path}-${hwnd}` : path;
+}
+
 // Fuzzy identity: a running window and its installed or pinned entry can have different
 // paths (exe, .lnk, AUMID), so exact keys miss.
 export function isSameApp(a: AppInfo, b: AppInfo): boolean {
   if (!a.path || !b.path) return false;
   if (itemKey(a) === itemKey(b)) return true;
+  const shellId = shellApplicationId(a.path);
+  if (shellId && shellId === shellApplicationId(b.path)) return true;
   // Browser hosts run many apps under one exe, only the full identity can match those.
   if (isBrowserHost(a.path) || isBrowserHost(b.path)) return false;
   const aId = isIdentifier(a.path);
@@ -122,39 +134,6 @@ function parseDrives(val: string | null): string[] {
   } catch {
     return [];
   }
-}
-
-const solidIconCache = new Map<string, boolean>();
-
-function hasOpaqueCorners(img: HTMLImageElement): boolean {
-  try {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 16;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return false;
-    ctx.drawImage(img, 0, 0, 16, 16);
-    const data = ctx.getImageData(0, 0, 16, 16).data;
-    return [[0, 0], [15, 0], [0, 15], [15, 15]].every(([x, y]) => data[(y * 16 + x) * 4 + 3] > 235);
-  } catch {
-    return false;
-  }
-}
-
-function DockAppIcon({ src, alt, isIslandApp }: { src: string | undefined; alt: string; isIslandApp: boolean }) {
-  const [solid, setSolid] = useState(() => (src ? solidIconCache.get(src) ?? false : false));
-  return (
-    <img
-      src={src}
-      alt={alt}
-      className={isIslandApp ? 'dz-island-icon-img' : solid ? 'solid-icon' : ''}
-      draggable={false}
-      onLoad={(e) => {
-        if (isIslandApp || !src) return;
-        if (!solidIconCache.has(src)) solidIconCache.set(src, hasOpaqueCorners(e.currentTarget));
-        setSolid(solidIconCache.get(src) ?? false);
-      }}
-    />
-  );
 }
 
 // Start button icon: a public asset, or the data URI of an uploaded icon ("custom:" prefix).
@@ -555,6 +534,7 @@ const Dock = memo(function Dock() {
   const [pinnedApps, setPinnedApps] = useState<AppInfo[]>([]);
   const [activeApps, setActiveApps] = useState<AppInfo[]>([]);
   const iconsRef = useRef<Record<string, string>>({});
+  const iconRequestsRef = useRef(new Map<string, Promise<void>>());
   const [, setIconsTick] = useState(0);
   const [dockMode, setDockMode] = useState(() => {
     const raw = localStorage.getItem("dz-island-dock-mode") || "smart";
@@ -588,7 +568,8 @@ const Dock = memo(function Dock() {
   const [isDockHovered, setIsDockHovered] = useState(false);
   const [isEdgeHovered, setIsEdgeHovered] = useState(false);
   const [isOverlapped, setIsOverlapped] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isVideoFullscreen, setIsVideoFullscreen] = useState(false);
+  const [isReturningFromVideo, setIsReturningFromVideo] = useState(false);
   const [isShellSurfaceFocused, setIsShellSurfaceFocused] = useState(false);
   const [showAddPopup, setShowAddPopup] = useState(false);
   const [renameApp, setRenameApp] = useState<AppInfo | null>(null);
@@ -674,8 +655,8 @@ const Dock = memo(function Dock() {
     }
   }, [isAnyInteraction, hideDelay]);
 
-  const isHidden = ((dockMode === 'smart' || dockMode === 'peek') && isFullscreen) || isShellSurfaceFocused ||
-    (!startupAnimating && (
+  const isHidden = isVideoFullscreen || isShellSurfaceFocused ||
+    (!startupAnimating && !isReturningFromVideo && (
       (dockMode === 'smart' && isOverlapped && interactionState === 'none') ||
       (dockMode === 'peek' && interactionState === 'none')
     ));
@@ -812,7 +793,7 @@ const Dock = memo(function Dock() {
 
       const pinned = await invoke<AppInfo[]>('load_pinned_apps');
       setPinnedApps(pinned.map(a => ({ ...a, is_pinned: true })));
-      pinned.forEach(app => fetchIcon(app.path));
+      pinned.forEach(app => fetchIcon(app.path, app.name));
 
 
       // Load custom icons
@@ -823,7 +804,7 @@ const Dock = memo(function Dock() {
     };
     const unlistenPins = listen<AppInfo[]>("pinned-apps-changed", ({ payload }) => {
       setPinnedApps(payload.map(app => ({ ...app, is_pinned: true })));
-      payload.forEach(app => fetchIcon(app.path));
+      payload.forEach(app => fetchIcon(app.path, app.name));
     });
     init();
 
@@ -838,11 +819,20 @@ const Dock = memo(function Dock() {
       setIsEdgeHovered(event.payload);
     });
 
-    const unlistenFullscreen = thisWindow.listen<boolean>("dock-fullscreen", (event) => {
-      setIsFullscreen(event.payload);
-      if (event.payload) {
+    let videoWasFullscreen = false;
+    let videoReturnTimer: ReturnType<typeof setTimeout> | undefined;
+    const unlistenFullscreen = thisWindow.listen<boolean>("dock-video-fullscreen", ({ payload }) => {
+      if (payload === videoWasFullscreen) return;
+      videoWasFullscreen = payload;
+      clearTimeout(videoReturnTimer);
+      setIsVideoFullscreen(payload);
+      setIsReturningFromVideo(!payload);
+      if (payload) {
         setIsEdgeHovered(false);
         setIsDockHovered(false);
+      } else {
+        // Give the Dock time to reappear before applying Smart or Peek again.
+        videoReturnTimer = setTimeout(() => setIsReturningFromVideo(false), 3000);
       }
     });
 
@@ -861,6 +851,7 @@ const Dock = memo(function Dock() {
     });
 
     return () => {
+      clearTimeout(videoReturnTimer);
       unlistenMaximized.then(f => f());
       unlistenOverlap.then(f => f());
       unlistenEdgeHover.then(f => f());
@@ -906,13 +897,13 @@ const Dock = memo(function Dock() {
     const poll = async () => {
       if (isDragging) return;
       const seq = ++pollSeq;
-      const running = await invoke<AppInfo[]>('get_active_windows');
+      const running = await invoke<AppInfo[]>('get_active_windows').catch(() => null);
       // Drop out-of-order responses, an old poll must not bring back closed apps.
-      if (seq !== pollSeq) return;
+      if (!running || seq !== pollSeq) return;
       setActiveApps(prev => {
         const same = prev.length === running.length && prev.every((p, i) => {
           const r = running[i];
-          return p.path === r.path && p.name === r.name && p.hwnd === r.hwnd && p.is_running === r.is_running && windowTitles(p) === windowTitles(r);
+          return p.path === r.path && p.name === r.name && p.hwnd === r.hwnd && p.icon === r.icon && p.is_running === r.is_running && windowTitles(p) === windowTitles(r);
         });
         return same ? prev : running;
       });
@@ -960,34 +951,38 @@ const Dock = memo(function Dock() {
     };
   }, [isDragging]);
 
-  const fetchIcon = async (path: string, name?: string, hwnd?: number, retryCount = 0) => {
-    const isHost = isBrowserHost(path);
-    const cacheKey = isHost && name ? `${path}:${name.toLowerCase()}` : (hwnd ? `${path}-${hwnd}` : path);
-
-    if (iconsRef.current[cacheKey]) return;
-    try {
-      const icon = await invoke<string | null>('get_app_icon', { path, name: name || null, hwnd: hwnd || null });
-      if (icon) {
-        iconsRef.current[cacheKey] = icon;
-        if (!isHost) iconsRef.current[path] = icon;
+  const fetchIcon = (path: string, name?: string, hwnd?: number) => {
+    if (!path) return;
+    const cacheKey = iconKey(path, name, hwnd);
+    const requestKey = `${cacheKey}\0${hwnd ?? ''}`;
+    const requests = iconRequestsRef.current;
+    const cache = iconsRef.current;
+    if (cache[cacheKey] || requests.has(requestKey)) return;
+    const request = (async () => {
+      for (const delay of [0, 1000, 3000, 6000]) {
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+        if (cache !== iconsRef.current || cache[cacheKey]) return;
+        const icon = await invoke<string | null>('get_app_icon', { path, name: name || null, hwnd: hwnd || null })
+          .catch(() => null);
+        if (!icon) continue;
+        if (cache !== iconsRef.current) return;
+        cache[cacheKey] = icon;
+        if (!isBrowserHost(path) && !cache[path]) cache[path] = icon;
         setIconsTick(t => t + 1);
-      } else if (retryCount < 3 && !hwnd) {
-        setTimeout(() => fetchIcon(path, name, undefined, retryCount + 1), 3000 * (retryCount + 1));
+        return;
       }
-    } catch (e) {
-      console.error(`Failed to fetch icon for ${path}:`, e);
-      if (retryCount < 3 && !hwnd) {
-        setTimeout(() => fetchIcon(path, name, undefined, retryCount + 1), 3000 * (retryCount + 1));
-      }
-    }
+    })().finally(() => requests.delete(requestKey));
+    requests.set(requestKey, request);
   };
 
   const handleClearIconCache = async () => {
     try {
       await invoke('clear_icon_cache');
       iconsRef.current = {};
+      iconRequestsRef.current = new Map();
       setIconsTick(t => t + 1);
-      pinnedApps.forEach(app => fetchIcon(app.path));
+      pinnedApps.forEach(app => fetchIcon(app.path, app.name));
+      activeApps.forEach(app => fetchIcon(app.path, app.name, app.hwnd));
     } catch (e) {
       console.error("Failed to clear icon cache:", e);
     }
@@ -1188,7 +1183,7 @@ const Dock = memo(function Dock() {
 
   }, [contextMenu, popupOpen, pinnedApps, activeApps, activeSubmenu, scale]);
 
-  const dockItems = useMemo(() => {
+  const { dockItems, matchedIconApps } = useMemo(() => {
     const runningMap = new Map();
     activeApps.forEach(a => {
       const id = appIdentity(a.path, a.executable, a.name);
@@ -1204,6 +1199,13 @@ const Dock = memo(function Dock() {
       if (running) {
         matchedRunningKeys.add(appIdentity(running.path, running.executable, running.name));
         return running;
+      }
+
+      const shellId = shellApplicationId(p.path);
+      if (shellId) {
+        const match = activeApps.find(app => shellApplicationId(app.path) === shellId);
+        if (match) matchedRunningKeys.add(itemKey(match));
+        return match;
       }
 
       // 2. Try match by path (without executable)
@@ -1241,10 +1243,12 @@ const Dock = memo(function Dock() {
       return undefined;
     };
 
+    const matchedIconApps = new Map<string, AppInfo>();
     const pinned: AppInfo[] = [
       { name: 'Start', path: 'start', icon: null, is_running: false, is_pinned: true, hwnd: undefined, all_hwnds: undefined, executable: undefined },
       ...pinnedApps.map(p => {
         const running = findRunningApp(p);
+        if (running) matchedIconApps.set(itemKey(p), running);
         return { ...p, is_running: !!running, hwnd: running?.hwnd, all_hwnds: running?.all_hwnds };
       }).filter(p => !hiddenApps.some(h => h.id === appIdentity(p.path, p.executable, p.name)))
     ];
@@ -1253,8 +1257,26 @@ const Dock = memo(function Dock() {
       .map(id => activeApps.find(a => appIdentity(a.path, a.executable, a.name) === id))
       .filter((a): a is AppInfo => !!a && !matchedRunningKeys.has(appIdentity(a.path, a.executable, a.name)) && !hiddenApps.some(h => h.id === appIdentity(a.path, a.executable, a.name)));
 
-    return [...pinned, ...unpinned];
+    return { dockItems: [...pinned, ...unpinned], matchedIconApps };
   }, [pinnedApps, activeApps, activeOrder, hiddenApps]);
+
+  const renderAppIcon = (app: AppInfo) => {
+    const running = matchedIconApps.get(itemKey(app));
+    const key = iconKey(app.path, app.name, app.hwnd);
+    const allowPathFallback = !isBrowserHost(app.path) || !app.is_running;
+    const isIslandApp = isDzIslandWindow(app);
+    const candidates = isIslandApp ? ["/serginho.png"] : [
+      customIcons[key],
+      allowPathFallback ? customIcons[app.path] : undefined,
+      running ? iconsRef.current[iconKey(running.path, running.name, running.hwnd)] : undefined,
+      iconsRef.current[key],
+      allowPathFallback ? iconsRef.current[app.path] : undefined,
+      app.icon,
+      running?.icon,
+    ];
+    const sources = [...new Set(candidates.filter((source): source is string => !!source))];
+    return <DockAppIcon sources={sources} alt={app.name} isIslandApp={isIslandApp} />;
+  };
 
   const dzIslandOptionsMenu = () => {
     const on = (id: string) => menuItems.includes(id);
@@ -1596,7 +1618,11 @@ const Dock = memo(function Dock() {
 
   return (
     <MotionConfig reducedMotion={isSecondaryDock ? 'always' : 'user'}>
-    <div className={`dock-container ${isSecondaryDock ? 'dock-secondary' : ''} ${isDragging ? 'dragging' : ''}`} onClick={closeMenu}>
+    <div
+      className={`dock-container ${isSecondaryDock ? 'dock-secondary' : ''} ${isDragging ? 'dragging' : ''}`}
+      style={{ visibility: isVideoFullscreen ? 'hidden' : undefined }}
+      onClick={closeMenu}
+    >
       <div style={{ width: '100%', height: '100%', display: 'flex', justifyContent: 'center', alignItems: 'flex-end' }}>
         <motion.div
           ref={dockRef}
@@ -1848,21 +1874,8 @@ const Dock = memo(function Dock() {
                   onPointerUp={() => setPressedApp(null)}
                   onPointerCancel={() => setPressedApp(null)}
                 >
-                  {(() => {
-                    const isHost = isBrowserHost(app.path);
-                    const cacheKey = isHost ? `${app.path}:${app.name.toLowerCase()}` : (app.hwnd ? `${app.path}-${app.hwnd}` : app.path);
-                    // Running host items skip the shared path fallback, or the browser's icon leaks onto its PWAs.
-                    const allowPathFallback = !isHost || !app.is_running;
-                    const icon = customIcons[cacheKey] || (allowPathFallback && customIcons[app.path]) || iconsRef.current[cacheKey] || (allowPathFallback && iconsRef.current[app.path]) || app.icon;
 
-                    const isDzIslandOrSettings = isDzIslandWindow(app);
-
-                    return (icon || isDzIslandOrSettings) ? (
-                      <DockAppIcon src={isDzIslandOrSettings ? "/serginho.png" : (icon ?? undefined)} alt={app.name} isIslandApp={isDzIslandOrSettings} />
-                    ) : (
-                      <div className="fallback-icon">{app.name[0]}</div>
-                    );
-                  })()}
+                  {renderAppIcon(app)}
                   {attentionBadge(app)}
                 </motion.div>
                   {app.is_running && <WindowDots count={app.all_hwnds?.length ?? 1} mode={windowIndicator} />}
@@ -1933,19 +1946,8 @@ const Dock = memo(function Dock() {
                         onPointerUp={() => setPressedApp(null)}
                         onPointerCancel={() => setPressedApp(null)}
                       >
-                        {(() => {
-                          const isHost = isBrowserHost(app.path);
-                          const cacheKey = isHost ? `${app.path}:${app.name.toLowerCase()}` : (app.hwnd ? `${app.path}-${app.hwnd}` : app.path);
-                        // Running host items skip the shared path fallback, or the browser's icon leaks onto its PWAs.
-                    const allowPathFallback = !isHost || !app.is_running;
-                    const icon = customIcons[cacheKey] || (allowPathFallback && customIcons[app.path]) || iconsRef.current[cacheKey] || (allowPathFallback && iconsRef.current[app.path]) || app.icon;
-                          const isDzIslandOrSettings = isDzIslandWindow(app);
-                          return (icon || isDzIslandOrSettings) ? (
-                            <DockAppIcon src={isDzIslandOrSettings ? "/serginho.png" : (icon ?? undefined)} alt={app.name} isIslandApp={isDzIslandOrSettings} />
-                          ) : (
-                            <div className="fallback-icon">{app.name[0]}</div>
-                          );
-                        })()}
+
+                        {renderAppIcon(app)}
                         {attentionBadge(app)}
                       </motion.div>
                       {app.is_running && <WindowDots count={app.all_hwnds?.length ?? 1} mode={windowIndicator} />}
@@ -2014,19 +2016,8 @@ const Dock = memo(function Dock() {
                         onPointerUp={() => setPressedApp(null)}
                         onPointerCancel={() => setPressedApp(null)}
                       >
-                        {(() => {
-                          const isHost = isBrowserHost(app.path);
-                          const cacheKey = isHost ? `${app.path}:${app.name.toLowerCase()}` : (app.hwnd ? `${app.path}-${app.hwnd}` : app.path);
-                          // Running host items skip the shared path fallback, or the browser's icon leaks onto its PWAs.
-                    const allowPathFallback = !isHost || !app.is_running;
-                    const icon = customIcons[cacheKey] || (allowPathFallback && customIcons[app.path]) || iconsRef.current[cacheKey] || (allowPathFallback && iconsRef.current[app.path]) || app.icon;
-                          const isDzIslandOrSettings = isDzIslandWindow(app);
-                          return (icon || isDzIslandOrSettings) ? (
-                            <DockAppIcon src={isDzIslandOrSettings ? "/serginho.png" : (icon ?? undefined)} alt={app.name} isIslandApp={isDzIslandOrSettings} />
-                          ) : (
-                            <div className="fallback-icon">{app.name[0]}</div>
-                          );
-                        })()}
+
+                        {renderAppIcon(app)}
                         {attentionBadge(app)}
                       </motion.div>
                       {app.is_running && <WindowDots count={app.all_hwnds?.length ?? 1} mode={windowIndicator} />}

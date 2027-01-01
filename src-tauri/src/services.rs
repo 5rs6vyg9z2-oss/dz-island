@@ -11,22 +11,99 @@ use windows::Win32::Foundation::CloseHandle;
 use std::path::Path;
 use wmi::{COMLibrary, WMIConnection};
 
+unsafe fn window_executable(hwnd: HWND) -> Option<String> {
+    let mut process_id = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut process_id));
+    if process_id == 0 { return None; }
+    let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()?;
+    let mut path = [0u16; 520];
+    let mut len = path.len() as u32;
+    let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(path.as_mut_ptr()), &mut len);
+    let _ = CloseHandle(process);
+    result.ok()?;
+    let path = String::from_utf16_lossy(&path[..len as usize]);
+    Some(path.rsplit(['\\', '/']).next()?.to_ascii_lowercase())
+}
+
 fn is_windows_shell_launcher_process(path: &str) -> bool {
     let exe = path.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
     matches!(exe.as_str(), "startmenuexperiencehost.exe" | "searchhost.exe" | "searchapp.exe" | "searchui.exe" | "shellexperiencehost.exe")
 }
 
-/// Identify Start, Search, and shell flyouts by their executable, not a localized window title.
-unsafe fn is_windows_shell_launcher_window(hwnd: HWND) -> bool {
-    let mut process_id = 0u32;
-    GetWindowThreadProcessId(hwnd, Some(&mut process_id));
-    if process_id == 0 { return false; }
-    let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) else { return false; };
-    let mut path = [0u16; 520];
-    let mut len = path.len() as u32;
-    let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(path.as_mut_ptr()), &mut len);
-    let _ = CloseHandle(process);
-    result.is_ok() && is_windows_shell_launcher_process(&String::from_utf16_lossy(&path[..len as usize]))
+fn browser_name(identifier: &str) -> Option<&'static str> {
+    match identifier.trim_end_matches(".exe") {
+        "chrome" => Some("chrome"),
+        "msedge" | "edge" => Some("edge"),
+        "firefox" => Some("firefox"),
+        "brave" => Some("brave"),
+        "opera" => Some("opera"),
+        "vivaldi" => Some("vivaldi"),
+        _ => None,
+    }
+}
+
+struct VideoSession {
+    browser: String,
+    title: String,
+    explicit_video: bool,
+}
+
+static VIDEO_SESSIONS: Mutex<Vec<VideoSession>> = Mutex::new(Vec::new());
+
+fn is_video_player(executable: &str) -> bool {
+    matches!(executable, "vlc.exe" | "mpv.exe" | "mpvnet.exe" | "mpc-hc.exe" | "mpc-hc64.exe"
+        | "mpc-be.exe" | "mpc-be64.exe" | "potplayer.exe" | "potplayermini64.exe")
+}
+
+fn is_window_title_suffix(tail: &str) -> bool {
+    let tail = tail.trim_start();
+    tail.is_empty() || tail.starts_with(['-', '—', '–', '|'])
+        || ["e mais ", "and "].iter().any(|prefix| {
+            let Some(counted) = tail.strip_prefix(prefix) else { return false; };
+            let Some((count, remainder)) = counted.split_once(' ') else { return false; };
+            !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit())
+                && ["página", "páginas", "more page", "more pages"].iter().any(|label| {
+                    remainder.strip_prefix(label).is_some_and(|suffix| {
+                        let suffix = suffix.trim_start();
+                        suffix.is_empty() || suffix.starts_with(['-', '—', '–', '|'])
+                    })
+                })
+        })
+}
+
+fn fullscreen_browser_video(browser: &str, title: &str, sessions: &[VideoSession]) -> bool {
+    // A media session in another tab must not hide the Dock over the foreground page.
+    let prime_title = title.strip_prefix("prime video:").map(str::trim_start);
+    let video_title = prime_title.unwrap_or(title);
+    sessions.iter().any(|session| {
+        if session.browser != browser || session.title.is_empty() {
+            return false;
+        }
+        let Some(suffix) = video_title.strip_prefix(&session.title)
+            .or_else(|| title.strip_prefix(&session.title)) else { return false; };
+        let suffix = suffix.trim_start();
+        if !is_window_title_suffix(suffix) {
+            return false;
+        }
+        session.explicit_video || prime_title.is_some() || ["youtube", "vimeo", "twitch", "dailymotion", "prime video"].iter().any(|site| {
+            suffix.strip_prefix(['-', '—', '–', '|']).is_some_and(|rest| {
+                let rest = rest.trim_start();
+                rest.strip_prefix(site).is_some_and(is_window_title_suffix)
+            })
+        })
+    })
+}
+
+fn dock_overlaps_window(label: &str, window: windows::Win32::Foundation::RECT, scale: f64) -> bool {
+    let dock = crate::state::dock_rects().lock().ok().and_then(|rects| rects.get(label).copied());
+    let bounds = crate::state::dock_window_rects().lock().ok().and_then(|rects| rects.get(label).copied());
+    let (Some(dock), Some((position, size))) = (dock, bounds) else { return false; };
+    let left = position.x + (dock.x as f64 * scale) as i32;
+    let right = left + (dock.width as f64 * scale) as i32;
+    let bottom = position.y + size.height as i32;
+    let top = bottom - (56.0 * scale) as i32;
+    window.left < right - 4 && window.right > left + 4
+        && window.top < bottom - 4 && window.bottom > top + 4
 }
 
 static KEYBOARD_HOOK_APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
@@ -1000,19 +1077,32 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                 if last_processed_media.elapsed().as_millis() >= 2000 || MEDIA_REFRESH.swap(false, Ordering::Relaxed) {
                     last_processed_media = std::time::Instant::now();
                     let mut best_info: Option<MediaInfo> = None;
+                    let mut video_sessions = Vec::new();
                     if let Some(ref mgr) = manager {
                         if let Ok(sessions) = mgr.GetSessions() {
                             let mut entries: Vec<(u32, String, String, bool)> = Vec::new();
                             for i in 0..sessions.Size().unwrap_or(0) {
                                 if let Ok(session) = sessions.GetAt(i) {
-                                    let title = session
-                                        .TryGetMediaPropertiesAsync()
-                                        .and_then(|op| op.join())
-                                        .and_then(|p| p.Title())
+                                    let Ok(props) = session.TryGetMediaPropertiesAsync().and_then(|op| op.join()) else { continue; };
+                                    let title = props.Title()
                                         .map(|t| t.to_string())
                                         .unwrap_or_default();
                                     if title.is_empty() { continue; }
                                     let id = session.SourceAppUserModelId().map(|s| s.to_string()).unwrap_or_default();
+                                    let source = media_app_name(&id).to_ascii_lowercase();
+                                    if let Some(browser) = browser_name(&source) {
+                                        use windows::Media::MediaPlaybackType;
+                                        let kind = props.PlaybackType().and_then(|kind| kind.Value()).ok();
+                                        // Chromium reports its media sessions as Music, including video.
+                                        // The matcher checks supported site titles when Video is absent.
+                                        if kind != Some(MediaPlaybackType::Image) {
+                                            video_sessions.push(VideoSession {
+                                                browser: browser.into(),
+                                                title: title.trim().to_lowercase(),
+                                                explicit_video: kind == Some(MediaPlaybackType::Video),
+                                            });
+                                        }
+                                    }
                                     let playing = session.GetPlaybackInfo().ok().and_then(|p| p.PlaybackStatus().ok()) == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
                                     entries.push((i, id, title, playing));
                                 }
@@ -1116,6 +1206,9 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                             }
                         }
                     }
+                    if let Ok(mut sessions) = VIDEO_SESSIONS.lock() {
+                        *sessions = video_sessions;
+                    }
                     let current = best_info.unwrap_or(MediaInfo { title: "".into(), artist: "".into(), is_playing: false, has_media: false, artwork: None, position_ms: 0, duration_ms: 0, seek_enabled: false, position_updated_at: 0, source_id: String::new() });
                     let art_str = current.artwork.as_ref().and_then(|a| a.first()).cloned();
                     if last_emitted_info.as_ref().is_none_or(|(t, a, p, h, art, pos, _dur)| {
@@ -1187,6 +1280,8 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
         let mut last_emit = Instant::now();
         let mut is_known_shell = false;
         let mut is_shell_launcher_focused = false;
+        let mut foreground_executable = None;
+        let mut last_fullscreen_browser = None;
         let my_process_id = std::process::id();
         let mut last_monitor_update = Instant::now() - Duration::from_secs(5);
         let mut cached_scale = 1.0f64;
@@ -1247,6 +1342,7 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                 let fg_is_maximized = !hwnd.is_invalid() && IsZoomed(hwnd).as_bool();
 
                 if !hwnd.is_invalid() && (hwnd != last_hwnd || fg_is_maximized != last_fg_maximized || last_emit.elapsed() >= Duration::from_secs(3)) {
+                    foreground_executable = window_executable(hwnd);
                     last_hwnd = hwnd;
                     last_fg_maximized = fg_is_maximized;
                     let mut class_name = [0u8; 256];
@@ -1258,7 +1354,7 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
 
                     let is_desktop = class_str == "Progman" || class_str == "WorkerW";
                     // Process-based detection also works with localized titles such as Turkish "Arama".
-                    is_shell_launcher_focused = is_windows_shell_launcher_window(hwnd);
+                    is_shell_launcher_focused = foreground_executable.as_deref().is_some_and(is_windows_shell_launcher_process);
                     let is_start = (class_str == "Windows.UI.Core.CoreWindow" || class_str == "SimpleWindow") &&
                                    (title == "Start" || title == "Search");
                     let is_shell = class_str == "Shell_TrayWnd" || class_str == "Shell_SecondaryTrayWnd" || is_start;
@@ -1311,26 +1407,12 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                                     fg_info = Some((screen_rect, rect, current_is_fs || is_maximized));
 
                                     if current_is_fs || is_maximized {
-                                        should_overlap = true;
+                                        should_overlap = !current_is_fs;
                                         should_notch_overlap = true;
                                         // Maximized (not fullscreen) windows leave the dock strip empty, so it can stretch to a full taskbar.
                                         should_maximized = is_maximized && !current_is_fs;
                                     } else {
-                                        should_overlap = false;
-                                        if let Some(dr) = crate::state::dock_rects().lock().ok().and_then(|m| m.get("dock").copied()) {
-                                            {
-                                                let scale = cached_scale;
-                                                let d_left = (dr.x as f64 * scale) as i32;
-                                                let d_right = d_left + (dr.width as f64 * scale) as i32;
-                                                let res_h = (56.0 * scale) as i32;
-                                                let trigger_y = screen_rect.bottom - res_h;
-
-                                                if rect.left < d_right - 4 && rect.right > d_left + 4 &&
-                                                   rect.bottom > trigger_y + 4 {
-                                                    should_overlap = true;
-                                                }
-                                            }
-                                        }
+                                        should_overlap = dock_overlaps_window("dock", rect, cached_scale);
 
                                         if let Some(nr) = crate::state::notch_rects().lock().ok().and_then(|m| m.get("main").copied()) {
                                             {
@@ -1401,10 +1483,24 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                     last_dock_shell_surface = Some(shell_on_dock);
                 }
                 CURRENT_FOREGROUND_FULLSCREEN.store(current_is_fs, Ordering::Relaxed);
-                let fullscreen_on_dock = current_is_fs && fg_on("dock");
+                let fullscreen_executable = foreground_executable.as_deref().filter(|_| current_is_fs);
+                let fullscreen_browser = fullscreen_executable.and_then(browser_name);
+                let fullscreen_browser_hwnd = fullscreen_browser.map(|_| hwnd);
+                if fullscreen_browser_hwnd.is_some() && fullscreen_browser_hwnd != last_fullscreen_browser {
+                    MEDIA_REFRESH.store(true, Ordering::Relaxed);
+                }
+                last_fullscreen_browser = fullscreen_browser_hwnd;
+                let fullscreen_video = fullscreen_executable.is_some_and(is_video_player) || fullscreen_browser.is_some_and(|browser| {
+                    let mut text = [0u16; 512];
+                    let len = windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut text);
+                    let title = String::from_utf16_lossy(&text[..len as usize]).to_lowercase();
+                    let sessions = VIDEO_SESSIONS.lock().unwrap_or_else(|error| error.into_inner());
+                    fullscreen_browser_video(browser, title.trim(), &sessions)
+                });
+                let fullscreen_on_dock = fullscreen_video && fg_info.is_some() && fg_on("dock");
                 CURRENT_FOREGROUND_FULLSCREEN_ON_DOCK.store(fullscreen_on_dock, Ordering::Relaxed);
                 if Some(fullscreen_on_dock) != last_dock_fullscreen || last_emit.elapsed() >= Duration::from_secs(3) {
-                    let _ = handle_visibility.emit_to("dock", "dock-fullscreen", fullscreen_on_dock);
+                    let _ = handle_visibility.emit_to("dock", "dock-video-fullscreen", fullscreen_on_dock);
                     last_dock_fullscreen = Some(fullscreen_on_dock);
                 }
                 let fullscreen_on_notch = current_is_fs && fg_on("main");
@@ -1435,14 +1531,17 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                     let Some((mx, my, _mw, _mh)) = monitor_rect_for_hwnd(w_hwnd) else { continue };
                     let window_scale = win.scale_factor().unwrap_or(cached_scale);
                     {
-                        let fullscreen_here = current_is_fs && fg_info.is_some_and(|(screen, _, _)| screen.left == mx && screen.top == my);
-                        if !is_dock {
+                        let fullscreen_here = (if is_dock { fullscreen_video } else { current_is_fs })
+                            && fg_info.is_some_and(|(screen, _, _)| screen.left == mx && screen.top == my);
+                        if is_dock {
+                            crate::state::set_flag(crate::state::dock_video_fullscreen(), &label, fullscreen_here);
+                        } else {
                             crate::state::set_flag(crate::state::notch_fullscreen(), &label, fullscreen_here);
                         }
                         let needs_update = last_secondary_dock_fullscreen.get(&label)
                             .is_none_or(|(previous, sent_at)| *previous != fullscreen_here || sent_at.elapsed() >= Duration::from_secs(3));
                         if needs_update {
-                            let event = if is_dock { "dock-fullscreen" } else { "notch-fullscreen" };
+                            let event = if is_dock { "dock-video-fullscreen" } else { "notch-fullscreen" };
                             let _ = handle_visibility.emit_to(label.as_str(), event, fullscreen_here);
                             last_secondary_dock_fullscreen.insert(label.clone(), (fullscreen_here, now));
                         }
@@ -1457,16 +1556,12 @@ pub fn setup_system_worker(app_handle: AppHandle) -> Sender<SystemCommand> {
                         }
                     }
                     let overlap = match fg_info {
+                        _ if is_dock && current_is_fs => false,
                         Some((screen, rect, covers)) if screen.left == mx && screen.top == my => {
                             if covers {
                                 true
                             } else if is_dock {
-                                crate::state::dock_rects().lock().ok().and_then(|m| m.get(&label).copied()).is_some_and(|dr| {
-                                    let d_left = mx + (dr.x as f64 * window_scale) as i32;
-                                    let d_right = d_left + (dr.width as f64 * window_scale) as i32;
-                                    let trigger_y = screen.bottom - (56.0 * window_scale) as i32;
-                                    rect.left < d_right - 4 && rect.right > d_left + 4 && rect.bottom > trigger_y + 4
-                                })
+                                dock_overlaps_window(&label, rect, window_scale)
                             } else {
                                 crate::state::notch_rects().lock().ok().and_then(|m| m.get(&label).copied()).is_some_and(|nr| {
                                     let n_left = mx + (nr.x as f64 * window_scale) as i32;
@@ -2126,7 +2221,10 @@ fn in_show_desktop_corner(x: i32, y: i32) -> bool {
             .and_then(|cache| cache.lock().ok())
             .and_then(|guard| guard.get(key).and_then(|v| v.as_str().map(|s| s.to_string())))
     };
-    if setting("dz-island-dock-show-desktop-corner").as_deref() != Some("true") || setting("dz-island-dock-enabled").as_deref() == Some("false") {
+    if !NATIVE_TASKBAR_HIDDEN.load(Ordering::Relaxed)
+        || setting("dz-island-dock-show-desktop-corner").as_deref() != Some("true")
+        || setting("dz-island-dock-enabled").as_deref() == Some("false")
+    {
         return false;
     }
     let (Some((mx, my)), Some((mw, mh))) = (
@@ -2209,11 +2307,6 @@ unsafe fn process_mouse_move(app_handle: &AppHandle, cursor: windows::Win32::Fou
             let mon_w = cached_size.0 as i32;
             let mon_h = cached_size.1 as i32;
 
-            let dock_cached_pos = MH_CACHED_DOCK_MON_POS.lock().unwrap().unwrap_or((mon_x, mon_y));
-            let dock_cached_size = MH_CACHED_DOCK_MON_SIZE.lock().unwrap().unwrap_or((mon_w as u32, mon_h as u32));
-            let (dock_mon_x, dock_mon_y) = dock_cached_pos;
-            let (dock_mon_w, dock_mon_h) = (dock_cached_size.0 as i32, dock_cached_size.1 as i32);
-
             let notch_cached_pos = MH_CACHED_NOTCH_MON_POS.lock().unwrap().unwrap_or((mon_x, mon_y));
             let notch_cached_size = MH_CACHED_NOTCH_MON_SIZE.lock().unwrap().unwrap_or((mon_w as u32, mon_h as u32));
             let (notch_mon_x, notch_mon_y) = notch_cached_pos;
@@ -2289,8 +2382,11 @@ unsafe fn process_mouse_move(app_handle: &AppHandle, cursor: windows::Win32::Fou
                             let pad = (60.0 * scale) as i32;
                             cursor.x >= l - pad && cursor.x <= r + pad
                         });
-                    let at_bottom_edge = cursor.y >= (dock_mon_y + dock_mon_h - (8.0 * scale) as i32) &&
-                                         cursor.x >= dock_mon_x && cursor.x <= (dock_mon_x + dock_mon_w) && over_dock_span;
+                    let at_bottom_edge = dock_rect_val.is_some_and(|(pos, size)| {
+                        let bottom = pos.y + size.height as i32;
+                        cursor.y >= bottom - (8.0 * scale) as i32 && cursor.y < bottom
+                            && cursor.x >= pos.x && cursor.x < pos.x + size.width as i32 && over_dock_span
+                    });
 
                     if dock_fg_fs || shell_focused {
                         MH_DOCK_EXPIRY_MS.store(0, Ordering::Relaxed);
@@ -2548,7 +2644,7 @@ unsafe fn process_mouse_move(app_handle: &AppHandle, cursor: windows::Win32::Fou
                 }
             }
 
-            hit_test_extra_dock_windows(app_handle, cursor, now, fg_fs);
+            hit_test_extra_dock_windows(app_handle, cursor, now);
             hit_test_extra_notch_windows(app_handle, cursor, now, fg_fs);
         }
     }
@@ -2633,12 +2729,13 @@ fn caption_buttons_under(point: windows::Win32::Foundation::POINT) -> bool {
     probe.over_buttons
 }
 
-fn hit_test_extra_dock_windows(app_handle: &AppHandle, cursor: windows::Win32::Foundation::POINT, now: i64, fg_fs: bool) {
+fn hit_test_extra_dock_windows(app_handle: &AppHandle, cursor: windows::Win32::Foundation::POINT, now: i64) {
     let windows: Vec<(String, tauri::WebviewWindow)> = app_handle.webview_windows().into_iter()
         .filter(|(l, _)| is_dock_label(l) && crate::state::monitor_suffix(l).is_some())
         .collect();
 
     for (label, dock_win) in windows {
+        let video_fullscreen = crate::state::get_flag(crate::state::dock_video_fullscreen(), &label);
         if !dock_win.is_visible().unwrap_or(false) {
             if crate::state::get_i32(crate::state::dock_extra_last_ignore(), &label, -1) != 1 {
                 let _ = dock_win.set_ignore_cursor_events(true);
@@ -2647,8 +2744,6 @@ fn hit_test_extra_dock_windows(app_handle: &AppHandle, cursor: windows::Win32::F
             continue;
         }
         let Ok(hwnd) = dock_win.hwnd() else { continue };
-        let Some((mon_x, mon_y, mon_w, mon_h)) = monitor_rect_for_hwnd(hwnd) else { continue };
-
         let mut is_click_interactive = false;
         let mut dock_span: Option<(i32, i32)> = None;
         let scale = dock_win.scale_factor().unwrap_or(1.0);
@@ -2691,16 +2786,19 @@ fn hit_test_extra_dock_windows(app_handle: &AppHandle, cursor: windows::Win32::F
         }
 
         let in_dock_hover = crate::state::get_flag(crate::state::dock_hovered(), &label);
-        let at_bottom_edge = cursor.y >= (mon_y + mon_h - (8.0 * scale) as i32) &&
-                             cursor.x >= mon_x && cursor.x <= (mon_x + mon_w);
+        let at_bottom_edge = dock_rect_val.is_some_and(|(pos, size)| {
+            let bottom = pos.y + size.height as i32;
+            cursor.y >= bottom - (8.0 * scale) as i32 && cursor.y < bottom
+                && cursor.x >= pos.x && cursor.x < pos.x + size.width as i32
+        });
 
         let mut is_hovered = false;
-        if at_bottom_edge || in_dock_hover {
+        if dock_edge_hover_allowed(video_fullscreen, at_bottom_edge, in_dock_hover) {
             is_hovered = true;
             crate::state::set_i64(crate::state::dock_extra_expiry_ms(), &label, now + 500);
         }
 
-        if at_bottom_edge && !fg_fs {
+        if at_bottom_edge && !video_fullscreen {
             if let Some((span_left, span_right)) = dock_span {
                 let edge_pad = (60.0 * scale) as i32;
                 if cursor.x >= span_left - edge_pad && cursor.x <= span_right + edge_pad {
@@ -2710,7 +2808,7 @@ fn hit_test_extra_dock_windows(app_handle: &AppHandle, cursor: windows::Win32::F
         }
 
         let expiry = crate::state::get_i64(crate::state::dock_extra_expiry_ms(), &label, 0);
-        let final_dock_hover = is_hovered || now < expiry;
+        let final_dock_hover = !video_fullscreen && (is_hovered || now < expiry);
         let prev_hover = crate::state::get_i32(crate::state::dock_extra_last_edge_hover(), &label, -1);
         let new_hover = if final_dock_hover { 1 } else { 0 };
         if prev_hover != new_hover {
@@ -2718,7 +2816,7 @@ fn hit_test_extra_dock_windows(app_handle: &AppHandle, cursor: windows::Win32::F
             crate::state::set_i32(crate::state::dock_extra_last_edge_hover(), &label, new_hover);
         }
 
-        let should_ignore = !is_click_interactive
+        let should_ignore = video_fullscreen || !is_click_interactive
             && !MENU_IS_OPEN.load(Ordering::Relaxed)
             && !DOCK_IS_DRAGGING.load(Ordering::Relaxed);
         let prev_ignore = crate::state::get_i32(crate::state::dock_extra_last_ignore(), &label, -1);
@@ -3117,7 +3215,6 @@ fn register_dock_appbar_inner(window: tauri::WebviewWindow, attempt: i32) {
             ex_style |= (WS_EX_TOOLWINDOW.0 | WS_EX_NA.0) as usize;
             let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
 
-            // Hide native taskbar first to free up space
             set_taskbar_visibility(false, false);
 
             let mut abd = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: hwnd, ..Default::default() };
@@ -3138,8 +3235,6 @@ fn register_dock_appbar_inner(window: tauri::WebviewWindow, attempt: i32) {
             SHAppBarMessage(ABM_QUERYPOS, &mut abd);
             SHAppBarMessage(ABM_SETPOS, &mut abd);
             
-            // Critical: Force the window to the actual bottom of the screen, 
-            // ignoring what ABM_SETPOS might have tried to "correct" (like stacking on invisible taskbar)
             let final_y = m_pos.y + m_size.height as i32 - ph;
             let final_width = abd.rc.right - abd.rc.left;
             
@@ -3309,7 +3404,14 @@ pub unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> B
                         || lowercase_path.contains("\\windowsapps\\")
                         || is_browser_host
                     {
-                        crate::utils::get_window_app_user_model_id(hwnd)
+                        let window_id = crate::utils::get_window_app_user_model_id(hwnd);
+                        if lowercase_path.contains("\\windowsapps\\")
+                            && window_id.as_ref().is_none_or(|id| !id.contains('!'))
+                        {
+                            crate::utils::process_application_id(process_handle).or(window_id)
+                        } else {
+                            window_id
+                        }
                     } else {
                         None
                     };
@@ -3857,7 +3959,31 @@ fn recover_from_webview_failure(handle: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{dock_edge_hover_allowed, is_helper_name, is_launchable_entry, is_windows_shell_launcher_process, win_number_index};
+    use super::{browser_name, dock_edge_hover_allowed, fullscreen_browser_video, is_helper_name, is_launchable_entry, is_video_player, is_windows_shell_launcher_process, win_number_index, VideoSession};
+
+    #[test]
+    fn fullscreen_video_is_limited_to_players_and_matching_browser_sessions() {
+        let sessions = [
+            VideoSession { browser: "chrome".into(), title: "um vídeo".into(), explicit_video: false },
+            VideoSession { browser: "edge".into(), title: "outro vídeo".into(), explicit_video: true },
+            VideoSession { browser: "edge".into(), title: "episódio".into(), explicit_video: false },
+        ];
+        assert!(is_video_player("vlc.exe"));
+        assert!(!is_video_player("chrome.exe"));
+        assert!(!is_video_player("game.exe"));
+        assert_eq!(browser_name("game.exe"), None);
+        assert!(fullscreen_browser_video("chrome", "um vídeo - youtube - google chrome", &sessions));
+        assert!(fullscreen_browser_video("chrome", "um vídeo - youtube e mais 1 página - pessoal — microsoft edge", &sessions));
+        assert!(fullscreen_browser_video("chrome", "um vídeo - youtube and 3 more pages - personal — microsoft edge", &sessions));
+        assert!(fullscreen_browser_video("edge", "outro vídeo — microsoft edge", &sessions));
+        assert!(fullscreen_browser_video("edge", "prime video: episódio - microsoft edge", &sessions));
+        assert!(!fullscreen_browser_video("chrome", "documento - google chrome", &sessions));
+        assert!(!fullscreen_browser_video("chrome", "um vídeo - spotify - google chrome", &sessions));
+        assert!(!fullscreen_browser_video("chrome", "um vídeo - youtube music - google chrome", &sessions));
+        assert!(!fullscreen_browser_video("chrome", "um vídeo longo - youtube", &sessions));
+        assert!(!fullscreen_browser_video("edge", "um vídeo - youtube", &sessions));
+        assert!(!fullscreen_browser_video("chrome", "um vídeo - youtube", &[]));
+    }
 
     #[test]
     fn fullscreen_dock_does_not_reveal_on_edge_or_hover() {
