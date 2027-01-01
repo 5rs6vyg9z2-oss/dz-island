@@ -173,6 +173,7 @@ jobs:
           - O Dock se oculta durante vídeo reconhecido em tela cheia e reaparece por três segundos ao sair, inclusive com o navegador maximizado.
           - A detecção de vídeo reconhece títulos do Edge com várias abas abertas.
           - Ícones do Dock ganham fontes alternativas e uma inicial enquanto a imagem carrega. O Codex usa o logotipo do pacote instalado e aparece uma vez quando está fixado e aberto.
+          - Atualização da dependência de desenvolvimento js-yaml para 4.3.3 (GHSA-2xrw-5p2q-h55j).
           '@ | Set-Content release-notes.md -Encoding utf8
           "`nCommit: $env:GITHUB_SHA" | Add-Content release-notes.md -Encoding utf8
           if ($exists) {
